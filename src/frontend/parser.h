@@ -3,7 +3,7 @@
 #include <vector>
 
 #include "ast.h"
-#include "cse_config.h"
+#include "../config/cse_config.h"
 #include "token.h"
 
 // Recursive descent parser — tokens → AST.

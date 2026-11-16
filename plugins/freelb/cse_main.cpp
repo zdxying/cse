@@ -14,7 +14,7 @@
 #include "frontend/region_extractor.h"
 #include "config.h"
 #include "lattice_resolve.h"
-#include "ir/ir_builder.h"
+#include "lower/ir_builder.h"
 #include "ir/ir_module.h"
 #include "passes/pass_manager.h"
 

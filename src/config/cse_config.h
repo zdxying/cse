@@ -1,0 +1,136 @@
+#pragma once
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace cse {
+
+// Opaque to this header: the signatures below take references/pointers and an
+// enum with a fixed underlying type, so the types stay incomplete here.
+struct Token;
+enum class OpCode : int;
+class IRModule;
+struct DAGNode;
+
+// Configuration for the CSE frontend (lexer + parser) and optimization passes.
+// Controls generic C++ behavior, the level of algebraic assumptions the
+// optimizer is allowed to make, and optional project-specific hooks.
+//
+// Defaults are *conservative* (safe for generic C++): the optimizer will not
+// assume numeric commutativity/associativity unless the caller opts in.
+struct CSEConfig {
+  // Token filter: return true to skip a token during lexing.
+  // nullptr = no filtering (pass all tokens through).
+  std::function<bool(const Token&)> tokenFilter = nullptr;
+
+  // If true, desugar Type{expr} to just expr (CSE-friendly).
+  // If false, preserve as a constructor/cast expression.
+  bool simplifyBraceInit = true;
+
+  // ---- Semantics / safety ------------------------------------------------
+
+  // Assume `+` and `*` are commutative for the operand types. Required for
+  // operand reordering and factor extraction. Off by default (unsafe for
+  // user-defined operator overloads).
+  bool assumeNumericCommutative = false;
+
+  // Assume `+` and `*` are associative. Required for reassociation and
+  // constant-factor merging. Off by default.
+  bool assumeNumericAssociative = false;
+
+  // Allow reassociating floating-point additions (violates IEEE-754).
+  // Only meaningful when assumeNumericAssociative is true.
+  bool allowFpReassoc = false;
+
+  // Allow the "field" identities that hold only when no operand is a
+  // floating-point special value:
+  //   x / x -> 1   and   0 / x -> 0    (both need x != 0)
+  //   x - x -> 0   and   x * 0 -> 0    (both need x finite, i.e. not inf/NaN)
+  // Commutativity and associativity do not imply these: they additionally
+  // require division to be total and the expressions to stay finite. Off by
+  // default.
+  bool allowUnsafeFpIdentities = false;
+
+  // Assume that distinct pointer/array parameters do not alias. When false, no
+  // load through a pointer/array parameter is shareable -- including through a
+  // `const T*`, which promises only that the pointee is not written *through
+  // that pointer*. See IRBuilder::isReadOnlyRoot.
+  bool noAlias = false;
+
+  // Assume an operand whose numeric kind cannot be proven (a load, a call, a
+  // template-dependent member) is floating. Only the zero identities read it:
+  // `x * 0`, `x - x` and `0 / x` replace the whole expression with a constant,
+  // and that constant has to carry the expression's kind -- emitting an integer
+  // `0` for a double product turns an enclosing `/ 4` into integer division.
+  // When the kind is unprovable and this is false the identity is skipped, which
+  // keeps the result correct but leaves the expression in place.
+  //
+  // Off by default: a generic C++ caller may feed integer arithmetic, where
+  // `(0 * x + 2) / 4` is 0 and must not become 0.5. A project whose fields are
+  // all floating (FreeLB sets it) recovers the fold for `0 * cell[i]`, whose
+  // zero coefficient is an *integer* literal.
+  bool assumeFloatOperands = false;
+
+  // Predicate deciding whether a function call is pure (no side effects, result
+  // depends only on arguments). Unknown calls are treated as impure. A built-in
+  // set of math functions is always considered pure.
+  std::function<bool(const std::string&)> isPureFunction = nullptr;
+
+  // ---- Project-specific hooks --------------------------------------------
+
+  // Resolve a source-level name to a constant DAG node (e.g. compile-time
+  // numeric members of a project type). Return nullptr to leave the name as a
+  // variable. Optional.
+  std::function<DAGNode*(IRModule&, const std::string&)> resolveName = nullptr;
+
+  // Lower fixed-size value types (e.g. `Vector<T,N>`) to per-component scalars
+  // so componentwise arithmetic (+, -, *, /) and dot products can be CSE'd.
+  //   - `vectorDim`: number of components.
+  //   - `isVectorType`: classifies a declared type as vector-valued.
+  //   - `isVectorProducingCall`: marks a call whose result is a vector (e.g. a
+  //     project vector accessor).
+  bool lowerVectors = false;
+  int vectorDim = 0;
+  std::function<bool(const std::string&)> isVectorType = nullptr;
+  std::function<bool(const std::string&)> isVectorProducingCall = nullptr;
+
+  // Name of the scalar variable holding component `idx` of a lowered vector
+  // local, so later passes can fold `v[idx]` to that variable (e.g.
+  // `("v", 1) -> "v_1"`). Optional.
+  std::function<std::string(const std::string&, long long)> vectorLocalName =
+      nullptr;
+
+  // Values for non-type template parameters or other compile-time names of a
+  // project type (e.g. a template size parameter). Folded to constants.
+  std::unordered_map<std::string, double> constBindings;
+
+  // ---- Cost model hooks ---------------------------------------------------
+  // All optional. When a hook is null the model falls back to a conservative
+  // scalar interpretation.
+
+  // Number of scalar lanes for a declared type (0/1 = scalar). Used to tag
+  // vector-valued variables/dag nodes and to weight vector arithmetic.
+  std::function<int(const std::string& type)> vectorLanes = nullptr;
+
+  // Number of scalar lanes produced by a call (0/1 = scalar). Consulted by the
+  // cost model to classify compound expressions; falls back to
+  // isVectorProducingCall ? vectorDim : 0 when null.
+  std::function<int(const std::string& callee)> callResultLanes = nullptr;
+
+  // Scalar FLOP cost of a pure call given the callee name and the lane count
+  // of each argument. Return a negative value to mark the call unmodeled
+  // (charged 0 and counted in CostResult::unmodeledCalls).
+  std::function<long long(const std::string& callee,
+                          const std::vector<int>& argLanes)>
+      callCost = nullptr;
+
+  // Scalar FLOP cost + result lane count of a `+ - * /` binary op given the
+  // operand lane counts. Writes the FLOP cost to `flops` and returns the
+  // result lane count (0/1 = scalar). When null, a binary op costs 1 FLOP and
+  // is scalar.
+  std::function<int(OpCode op, int aLanes, int bLanes, long long& flops)>
+      binaryOpCost = nullptr;
+};
+
+}  // namespace cse

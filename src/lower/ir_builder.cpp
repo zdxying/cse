@@ -1,6 +1,6 @@
 #include "ir_builder.h"
 
-#include "location.h"
+#include "../ir/location.h"
 
 #include "../frontend/diagnostics.h"
 

@@ -10,10 +10,10 @@
 #include <string>
 
 #include "backend/codegen.h"
-#include "frontend/cse_config.h"
+#include "config/cse_config.h"
 #include "frontend/lexer.h"
 #include "frontend/parser.h"
-#include "ir/ir_builder.h"
+#include "lower/ir_builder.h"
 #include "ir/ir_module.h"
 #include "ir/statement.h"
 #include "passes/algebraic_simplify.h"

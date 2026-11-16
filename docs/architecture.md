@@ -30,6 +30,8 @@ latset 解析、计数器传播与 `.ur.h` 生成位于 `plugins/freelb/`。`src
 
 ```
 src/
+├── config/
+│   └── cse_config.h      # CSEConfig 配置结构
 ├── frontend/
 │   ├── token.h           # Token 类型定义
 │   ├── lexer.h/cpp       # 词法分析器（支持 CSEConfig）
@@ -37,17 +39,19 @@ src/
 │   ├── parser.h/cpp      # 递归下降解析器（支持 CSEConfig）
 │   ├── region_extractor.h/cpp  # //@cse 区域提取
 │   ├── diagnostics.h     # Diagnostic / CSEError
-│   └── cse_config.h      # CSEConfig 配置结构
+│   └── cse_config.h      # 兼容转发 shim → ../config/cse_config.h
 ├── ir/
 │   ├── dag_node.h        # DAG 节点定义与身份字段表
 │   ├── opcode.h/cpp      # 运算符分类（OpCode）+ 拼写/优先级表
 │   ├── statement.h       # IR 语句定义
 │   ├── ir_module.h/cpp   # IR 模块（节点池 + 去重）
-│   ├── ir_builder.h/cpp  # AST → IR 转换
+│   ├── ir_builder.h      # 兼容转发 shim → ../lower/ir_builder.h
 │   ├── location.h/cpp    # 读写/别名模型（Location / LocationSet / AliasInfo）
 │   ├── stmt_walk.h       # 语句拥有的表达式槽位遍历
 │   ├── ir_printer.h/cpp  # 确定性 IR 结构打印（--dump-ir）
 │   └── ir_utils.h        # 替换、折叠、按种类重建
+├── lower/
+│   └── ir_builder.h/cpp  # AST → IR 转换
 ├── passes/
 │   ├── pass.h            # Pass 基类（效果保持 / 跨语句声明）
 │   ├── pass_manager.h/cpp # Pass 管理器
@@ -79,7 +83,7 @@ plugins/
 
 ## 配置系统
 
-`CSEConfig`（`src/frontend/cse_config.h`）是前端与 pass 的唯一配置入口；默认值
+`CSEConfig`（`src/config/cse_config.h`）是前端与 pass 的唯一配置入口；默认值
 保守，适用于通用 C++。
 
 | 类别 | 字段 | 作用 |

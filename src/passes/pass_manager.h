@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "../frontend/cse_config.h"
+#include "../config/cse_config.h"
 #include "pass.h"
 
 namespace cse {

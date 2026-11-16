@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "cse_config.h"
+#include "../config/cse_config.h"
 #include "token.h"
 
 // Lexer — source text → token stream.

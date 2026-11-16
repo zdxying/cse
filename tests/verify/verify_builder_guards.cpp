@@ -13,9 +13,9 @@
 #include <memory>
 
 #include "frontend/ast.h"
-#include "frontend/cse_config.h"
+#include "config/cse_config.h"
 #include "frontend/diagnostics.h"
-#include "ir/ir_builder.h"
+#include "lower/ir_builder.h"
 #include "ir/ir_module.h"
 
 namespace {

@@ -61,7 +61,7 @@ Per-node cost:
 ## Lane inference
 
 `vecDim` is attached by `IRBuilder` to parameters and declared locals from their
-declared types through `CSEConfig::vectorLanes` (`src/ir/ir_builder.cpp`). It is
+declared types through `CSEConfig::vectorLanes` (`src/lower/ir_builder.cpp`). It is
 derived metadata and is not part of the structural hash
 (`CSE_DAGNODE_IDENTITY_FIELDS` in `src/ir/dag_node.h`), so it does not affect CSE
 deduplication.
@@ -125,7 +125,7 @@ contract documented by `CostResult` and printed by the CLI.
 ## Hooks
 
 The model reads all project semantics from optional hooks in
-`src/frontend/cse_config.h`:
+`src/config/cse_config.h`:
 
 | Hook | Meaning |
 |------|---------|

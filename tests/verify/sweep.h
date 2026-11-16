@@ -20,7 +20,7 @@
 #include <sstream>
 #include <string>
 
-#include "frontend/cse_config.h"
+#include "config/cse_config.h"
 #include "frontend/region_extractor.h"
 
 // The aggressive profile: commutativity, associativity, floating-point

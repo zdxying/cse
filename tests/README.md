@@ -95,7 +95,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   都必须让两个节点 `sameContentAs` 为假**且** hash 相异——从宏里删掉一个字段，该 verifier 即红并点名该字段）、
   `verify_zero_product_activity`（零恒等式**是否真的触发**：值判据对"没做"是失明的，不折叠同样得到正确结果，
   故直接数优化后 IR 里的乘节点，并断言 `assumeFloatOperands` 关闭时整型字面量那条仍保留）、
-  `verify_cost`（成本口径本身：按引用次数计费而非唯一节点，在两者结果不同的形状上钉住）。
+  `verify_cost`（成本口径本身：按引用次数计费而非唯一节点，在两者结果不同的形状上钉住）、
+  `verify_pipeline_order`（`PassManager::createDefault` 的 stage 顺序契约：精确比对 pass 名，
+  覆盖两个插件槽位与 `allowFpReassoc` 对 `Reassociate`/`ExprRecombine` 的门控）。
 - **词法**：`verify_lexer`（token 普查；另以 `static_assert` 钉住 `Lexer`/`Parser` 不得由临时量构造——
   它们的输入是借用的，右值重载已 `delete`）。
 - **孪生差分**：`run_tests.sh` 的 `twin_run` 对表中标注孪生差分的夹具（以及
@@ -112,7 +114,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   `check_lattice.py`（引擎硬编码
   lattice 表 vs FreeLB `src/lbm/lattice_set.h` 的漂移守卫，需 FreeLB checkout）、
   `check_self_assign.py`（csegen 冒烟中对生成 `.ur.h` 断言无 `a[i] = a[i];`，注释盲）、
-  `check_stmt_switches.py`（`StmtIRKind` 的 switch 须穷举，或在 `default:` 行标 `// partial:`）。
+  `check_stmt_switches.py`（`StmtIRKind` 的 switch 须穷举，或在 `default:` 行标 `// partial:`）、
+  `check_layering.py`（`src/` 与 `plugins/` 的 `#include "..."` 分层：按层允许边判定，
+  两条 PR2 债务边（backend→frontend、ir→analysis）带理由打印，`src/ir/ir_builder.h` 转发 shim 豁免）。
 
 ## run_tests.sh 阶段
 
@@ -125,14 +129,14 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 3. 深度与错误隔离：表达式嵌套上限（超限区域透传、`CSE-PARSE-DEPTH`、退出 3）；
    `error containment`：一个区域失败不得拖垮整文件（退出 2），全部失败退出 3 且仍产出。
 4. 数值校验器（default + `-s` + `-r`），含预处理指令区域的双档验证。
-5. 库级：config 契约、counter-prop 嵌套作用域、builder 守卫、零恒等式触发面、成本口径规则、
+5. 库级：config 契约、pipeline 顺序契约、counter-prop 嵌套作用域、builder 守卫、零恒等式触发面、成本口径规则、
    写集形状、纯度问题、预处理指令提取、节点身份表。
 6. 扫描 oracle：round-trip / 幂等 / 效果保持 / pass 契约 / IR 不变量（含 `bin/cse --verify`）。
 7. 词法普查、区域覆盖上报、outcome 契约、marker 鲁棒性、token 边界、孪生差分。
 8. 生成式差分模糊（`-s`，种子默认 1..32）：按种子生成程序 → 优化 → 编译 → 孪生逐位比对，
    并断言多数种子确实被优化；随后检查文法仍生成各类形状。
 9. 生成物可编译（每个夹具过 `g++ -fsyntax-only`，`features` / `cost_nested` 显式豁免）；
-   `StmtIRKind` switch 穷举检查。
+   `StmtIRKind` switch 穷举检查；源码分层检查（`src/` 不得 include `plugins/`）。
 10. `csegen` 冒烟（`tests/csegen/*.h` → `.ur.h`，覆盖率 0 skip）、自赋值守卫、
     指令区域拒绝、`--cost` 报告。
 11. FreeLB（可选，需 checkout）：lattice 漂移守卫 + `.ur.h` 校验。

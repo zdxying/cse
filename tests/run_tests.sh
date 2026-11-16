@@ -935,6 +935,16 @@ echo "=== config contract ==="
 "$WORK/v_config" | grep -q "ALL CONFIG CHECKS PASSED"
 echo "ok    config"
 
+# The default pipeline's stage order is a behavioural contract, and the two
+# plugin slots plus the allowFpReassoc gates are unreachable from the CLI. Pin
+# the exact pass sequence through the library factory.
+echo "=== pipeline order contract ==="
+"$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
+  "$VERIFY/verify_pipeline_order.cpp" \
+  "$ROOT/bin/libcse.a" -o "$WORK/v_pipeline_order"
+"$WORK/v_pipeline_order" | grep -q "ALL PIPELINE-ORDER CHECKS PASSED"
+echo "ok    pipeline order"
+
 # CounterPropPass is only injected as the post-algebra pass by the FreeLB
 # emitter, never by createDefault, so `bin/cse` cannot reach it -- its nested-
 # scope seeding is driven through the library like the config contract above.
@@ -1578,6 +1588,19 @@ else
   exit 1
 fi
 echo "ok    statement-kind switches stay exhaustive (or marked partial:)"
+
+# The source-level module boundary: src/ and plugins/ may only include the
+# layers their dependency edge allows. Two edges are known PR2 work and are
+# allowlisted with a printed reason; `src/ir/ir_builder.h` is a forwarding shim
+# and is exempt.
+if out="$(python3 "$VERIFY/check_layering.py" "$ROOT")"; then
+  echo "$out" | sed 's/^/      /'
+else
+  echo "FAIL  module layering check" >&2
+  echo "$out" >&2
+  exit 1
+fi
+echo "ok    module layering (src/ does not include plugins/)"
 
 # ---------------------------------------------------------------------------
 # 3. csegen smoke

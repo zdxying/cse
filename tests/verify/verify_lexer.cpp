@@ -15,7 +15,7 @@
 #include <type_traits>
 #include <vector>
 
-#include "frontend/cse_config.h"
+#include "config/cse_config.h"
 #include "frontend/diagnostics.h"
 #include "frontend/lexer.h"
 #include "frontend/parser.h"

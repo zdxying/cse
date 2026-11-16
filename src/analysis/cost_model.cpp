@@ -8,7 +8,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "../frontend/cse_config.h"
+#include "../config/cse_config.h"
 #include "../ir/dag_node.h"
 #include "../ir/ir_module.h"
 #include "../ir/statement.h"

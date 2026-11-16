@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "../../src/frontend/cse_config.h"
+#include "../../src/config/cse_config.h"
 #include "../../src/ir/ir_module.h"
 #include "cuda_skip.h"
 
