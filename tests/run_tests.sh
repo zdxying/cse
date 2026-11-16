@@ -935,9 +935,9 @@ echo "=== config contract ==="
 "$WORK/v_config" | grep -q "ALL CONFIG CHECKS PASSED"
 echo "ok    config"
 
-# The default pipeline's stage order is a behavioural contract, and the two
-# plugin slots plus the allowFpReassoc gates are unreachable from the CLI. Pin
-# the exact pass sequence through the library factory.
+# The default pipeline's stage order is a behavioural contract, and the named
+# stages plus the allowFpReassoc gates are unreachable from the CLI. Pin
+# the exact pass sequence through the library builder.
 echo "=== pipeline order contract ==="
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
   "$VERIFY/verify_pipeline_order.cpp" \

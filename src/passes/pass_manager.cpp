@@ -7,15 +7,7 @@
 #include <vector>
 #include "../ir/ir_module.h"
 #include "../ir/ir_printer.h"
-#include "algebraic_simplify.h"
-#include "cleanup.h"
-#include "constant_fold.h"
-#include "cse_pass.h"
-#include "dce.h"
-#include "expr_recomb.h"
-#include "loop_unroll.h"
-#include "reassociate.h"
-#include "value_prop.h"
+#include "pipeline.h"
 
 namespace cse {
 
@@ -89,42 +81,14 @@ PassManager PassManager::createDefault(const CSEConfig& config,
                                       bool enableRecombine,
                                       std::unique_ptr<Pass> resolvePass,
                                       std::unique_ptr<Pass> postAlgebraPass) {
-  PassManager pm;
-  pm.addPass(createLoopUnrollPass());
+  PipelineBuilder builder(config, enableRecombine);
   if (resolvePass) {
-    pm.addPass(std::move(resolvePass));
+    builder.insert(PipelineStage::AfterUnroll, std::move(resolvePass));
   }
-  const bool comm = config.assumeNumericCommutative;
-  const bool assoc = config.assumeNumericAssociative;
-  const bool unsafeIdent = config.allowUnsafeFpIdentities;
-  pm.addPass(createConstantFoldPass());
-  pm.addPass(createAlgebraicSimplifyPass(comm, assoc, unsafeIdent,
-                                         config.allowFpReassoc,
-                                         config.assumeFloatOperands));
   if (postAlgebraPass) {
-    pm.addPass(std::move(postAlgebraPass));
+    builder.insert(PipelineStage::AfterAlgebra, std::move(postAlgebraPass));
   }
-  // Additive reassociation may change floating-point results, so it additionally
-  // requires allowFpReassoc.
-  if (assoc && config.allowFpReassoc) {
-    pm.addPass(createReassociatePass());
-  }
-  pm.addPass(createCSEPass());
-  // Factoring a common multiplicand out of a sum is a floating-point regrouping
-  // (`a*x + a*y -> a*(x+y)` rounds differently), so like Reassociate it requires
-  // allowFpReassoc. Division is excluded separately inside the pass.
-  if (enableRecombine && config.allowFpReassoc) {
-    pm.addPass(createExprRecombinePass(comm));
-    pm.addPass(createAlgebraicSimplifyPass(comm, assoc, unsafeIdent,
-                                           config.allowFpReassoc,
-                                           config.assumeFloatOperands));
-  }
-  pm.addPass(createValuePropPass());
-  pm.addPass(createDCEPass());
-  // The chained-additive merge drops a leading zero, so it carries the same
-  // signed-zero licence as `x + 0 -> x`.
-  pm.addPass(createCleanupPass(unsafeIdent));
-  return pm;
+  return builder.build();
 }
 
 }  // namespace cse

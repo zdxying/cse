@@ -8,7 +8,7 @@ class IRModule;
 // Base class for all optimization passes.
 // Passes mutate an IRModule (DAG nodes + structured statements) in place; the
 // default pipeline's order and per-stage gating live in
-// PassManager::createDefault().
+// PipelineBuilder (passes/pipeline.cpp).
 class Pass {
  public:
   virtual ~Pass() = default;

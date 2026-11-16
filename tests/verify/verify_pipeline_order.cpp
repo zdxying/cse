@@ -1,12 +1,14 @@
-// Library-level pin on PassManager::createDefault's stage order.
+// Library-level pin on the default pipeline's stage order.
 //
-// The order is a behavioural contract: LoopUnroll -> [Resolve] ->
-// constant-fold -> AlgebraicSimplify -> [PostAlgebra] -> [Reassociate] -> CSE
-// -> [ExprRecombine -> AlgebraicSimplify] -> value-prop -> dce -> Cleanup.
-// The plugin slots and the two floating-point gates (Reassociate and
-// ExprRecombine both need allowFpReassoc) are reachable only through the
-// library, so this verifier drives the factory directly and compares the pass
-// names exactly.
+// The order is a behavioural contract: LoopUnroll -> [AfterUnroll] ->
+// constant-fold -> AlgebraicSimplify -> [AfterAlgebra] -> [BeforeReassociate] ->
+// [Reassociate] -> [BeforeCSE] -> CSE -> [ExprRecombine -> AlgebraicSimplify] ->
+// [AfterCSE] -> [BeforeValueProp] -> value-prop -> dce -> [BeforeCleanup] ->
+// Cleanup -> [BeforeEmit]. The named stages and the two floating-point gates
+// (Reassociate and ExprRecombine both need allowFpReassoc) are reachable only
+// through the library, so this verifier drives PipelineBuilder and the
+// createDefault compatibility wrapper directly and compares the pass names
+// exactly.
 //
 // Build: g++ -std=c++17 -O2 -Isrc tests/verify/verify_pipeline_order.cpp bin/libcse.a
 #include <cstdio>
@@ -17,6 +19,7 @@
 #include "config/cse_config.h"
 #include "passes/pass.h"
 #include "passes/pass_manager.h"
+#include "passes/pipeline.h"
 
 namespace {
 
@@ -109,6 +112,38 @@ int main() {
   expect("e. no allowFpReassoc gate",
          cse::PassManager::createDefault(noReassoc, true),
          {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "CSE",
+          "value-prop", "dce", "Cleanup"});
+
+  // f. Named stages: BeforeCSE lands after Reassociate and before CSE; BeforeEmit
+  //    lands after Cleanup.
+  cse::PipelineBuilder recombineBuilder(aggressive(), true);
+  recombineBuilder
+      .insert(cse::PipelineStage::BeforeCSE,
+              std::make_unique<ProbePass>("BeforeCSEProbe"))
+      .insert(cse::PipelineStage::BeforeEmit,
+              std::make_unique<ProbePass>("EmitProbe"));
+  expect("f. insert at BeforeCSE + BeforeEmit", recombineBuilder.build(),
+         {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "Reassociate",
+          "BeforeCSEProbe", "CSE", "ExprRecombine", "AlgebraicSimplify",
+          "value-prop", "dce", "Cleanup", "EmitProbe"});
+
+  // g. Two passes at the same stage run in insertion order, after LoopUnroll.
+  cse::PipelineBuilder unrollBuilder(conservative, false);
+  unrollBuilder.insert(cse::PipelineStage::AfterUnroll,
+                       std::make_unique<ProbePass>("A"))
+      .insert(cse::PipelineStage::AfterUnroll,
+              std::make_unique<ProbePass>("B"));
+  expect("g. same-stage insertion order", unrollBuilder.build(),
+         {"LoopUnroll", "A", "B", "constant-fold", "AlgebraicSimplify", "CSE",
+          "value-prop", "dce", "Cleanup"});
+
+  // h. AfterCSE lands after the recombination block and before value propagation.
+  cse::PipelineBuilder afterCseBuilder(aggressive(), true);
+  afterCseBuilder.insert(cse::PipelineStage::AfterCSE,
+                         std::make_unique<ProbePass>("AfterCSEProbe"));
+  expect("h. insert at AfterCSE", afterCseBuilder.build(),
+         {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "Reassociate",
+          "CSE", "ExprRecombine", "AlgebraicSimplify", "AfterCSEProbe",
           "value-prop", "dce", "Cleanup"});
 
   std::printf(failures == 0 ? "\nALL PIPELINE-ORDER CHECKS PASSED\n"

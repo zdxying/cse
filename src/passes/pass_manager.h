@@ -46,6 +46,11 @@ class PassManager {
   // postAlgebraPass: optional project-specific pass run after algebraic
   //              simplification and before reassociation/CSE (e.g. propagating
   //              straight-line counters introduced by loop unrolling).
+  //
+  // The two pass arguments are a compatibility wrapper: this function builds a
+  // PipelineBuilder and inserts them at PipelineStage::AfterUnroll and
+  // ::AfterAlgebra. New plugin code should use PipelineBuilder directly to
+  // reach any named stage (see passes/pipeline.h).
   static PassManager createDefault(const CSEConfig& config,
                                    bool enableRecombine = false,
                                    std::unique_ptr<Pass> resolvePass = nullptr,

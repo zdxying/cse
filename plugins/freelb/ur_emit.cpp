@@ -20,6 +20,7 @@
 #include "lattice_resolve.h"
 #include "counter_prop.h"
 #include "passes/pass_manager.h"
+#include "passes/pipeline.h"
 
 namespace cse {
 namespace freelb {
@@ -277,9 +278,14 @@ bool generateUrHeader(const std::string& inputPath,
             if (cfg2.lowerVectors) {
               counterProp = createCounterPropPass(cfg2.vectorLocalName);
             }
-            auto pm = PassManager::createDefault(
-                cfg2, false, createLatticeResolvePass("LatSet", lat.name),
-                std::move(counterProp));
+            PipelineBuilder pipeline(cfg2, false);
+            pipeline.insert(PipelineStage::AfterUnroll,
+                            createLatticeResolvePass("LatSet", lat.name));
+            if (counterProp) {
+              pipeline.insert(PipelineStage::AfterAlgebra,
+                              std::move(counterProp));
+            }
+            auto pm = pipeline.build();
             pm.runAll(module);
             if (opts.report) {
               UrCostEntry e;

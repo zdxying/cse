@@ -18,6 +18,7 @@
 #include "lower/ir_builder.h"
 #include "ir/ir_module.h"
 #include "passes/pass_manager.h"
+#include "passes/pipeline.h"
 
 static void printUsage(const char* prog) {
   std::cerr << "Usage: " << prog << " <input.cpp> [options]\n"
@@ -95,8 +96,10 @@ static void optimizeFunctionsAndStructs(
         optResult.functionCosts.push_back({sd->name + "::" + method->name, before, {}});
       }
 
-      auto pm = cse::PassManager::createDefault(
-          config, enableRecombine, cse::freelb::createLatticeResolvePass(latAlias, latName));
+      cse::PipelineBuilder pipeline(config, enableRecombine);
+      pipeline.insert(cse::PipelineStage::AfterUnroll,
+                      cse::freelb::createLatticeResolvePass(latAlias, latName));
+      auto pm = pipeline.build();
       pm.setCheckEffects(verify);
       pm.runAll(*methodMod, verbose, dumpIR);
       for (const auto& v : pm.effectViolations()) {
@@ -137,8 +140,10 @@ static void optimizeFunctionsAndStructs(
       optResult.functionCosts.push_back({func->name, before, {}});
     }
 
-    auto pm = cse::PassManager::createDefault(
-        config, enableRecombine, cse::freelb::createLatticeResolvePass(latAlias, latName));
+    cse::PipelineBuilder pipeline(config, enableRecombine);
+    pipeline.insert(cse::PipelineStage::AfterUnroll,
+                    cse::freelb::createLatticeResolvePass(latAlias, latName));
+    auto pm = pipeline.build();
     pm.setCheckEffects(verify);
     pm.runAll(module, verbose, dumpIR);
     for (const auto& v : pm.effectViolations()) {

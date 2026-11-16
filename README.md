@@ -45,9 +45,10 @@ LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra
   → [Reassociate] → CSEPass → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
 ```
 
-Bracketed stages are optional or gated by configuration. The pass table, the
-plugin slots and the full safety model are documented in
-[docs/architecture.md](docs/architecture.md).
+Bracketed passes are optional or gated by configuration. Plugins insert at
+named pipeline stages (`AfterUnroll`, `AfterAlgebra`, ...) through
+`PipelineBuilder`; the pass table, stage table and full safety model are
+documented in [docs/architecture.md](docs/architecture.md).
 
 ## Requirements
 

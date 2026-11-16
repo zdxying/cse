@@ -38,7 +38,8 @@ LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra
   → [Reassociate] → CSEPass → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
 ```
 
-方括号中的环节可选或受配置门控。各 pass 的说明、插件槽位与完整的安全模型见
+方括号中的 pass 可选或受配置门控。插件通过 `PipelineBuilder` 在具名阶段
+（`AfterUnroll`、`AfterAlgebra` 等）注入；各 pass 的说明、阶段表与完整的安全模型见
 [docs/architecture.md](docs/architecture.md)。
 
 ## 环境要求

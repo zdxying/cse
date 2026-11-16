@@ -118,9 +118,9 @@ latset 字段。判定标准是“无语义依赖”而非“零字面出现”�
 
 FreeLB 的行为只经通用扩展点进入：`CSEConfig::{resolveName, lowerVectors,
 vectorDim, isVectorType, isVectorProducingCall, vectorLocalName, constBindings,
-noAlias, assumeFloatOperands}` 与 `PassManager::createDefault(..., resolvePass,
-postAlgebraPass)`。签名与语义见 `docs/architecture.md`「配置系统」；FreeLB 的
-实现全部在 `plugins/freelb/`（`config.h`、`lattice_resolve`、`counter_prop`、
-`ur_emit`、`cuda_skip` 与两个入口）。
+noAlias, assumeFloatOperands}` 与 `PipelineBuilder`（具名阶段
+`AfterUnroll` / `AfterAlgebra`）。用法与阶段表见 `docs/architecture.md`
+「优化管线」；FreeLB 的实现全部在 `plugins/freelb/`（`config.h`、
+`lattice_resolve`、`counter_prop`、`ur_emit`、`cuda_skip` 与两个入口）。
 
 `tests/csegen/*.h` 与 `tests/verify/check_lattice.py` 是 FreeLB 专属测试。

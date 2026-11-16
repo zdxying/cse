@@ -39,8 +39,8 @@ Each guards against wrong code or a lost optimisation; mechanism is in the heade
 
 **Boundary** — `src/` is a generic engine with zero FreeLB semantics: no
 FreeLB-specific types, no `#include` of `plugins/`. Domain behaviour enters
-through `CSEConfig` hooks and the two pass slots; ask whether a capability can be
-a hook or a slot before adding it.
+through `CSEConfig` hooks and the named pipeline stages (`PipelineBuilder`; the
+two legacy slots are wrappers); ask whether it can be a hook or a stage first.
 
 **Interning** — node identity is exactly `CSE_DAGNODE_IDENTITY_FIELDS`
 (`src/ir/dag_node.h`); a semantic field missing there is silently excluded from

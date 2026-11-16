@@ -29,8 +29,8 @@ class AlgebraicSimplifyPass : public Pass {
   // than risk turning a double division into an integer one.
   //
   // All five default to false: a pass constructed with no arguments still
-  // applies the exact tier but no assumption-tier rule. PassManager::createDefault
-  // feeds them from CSEConfig.
+  // applies the exact tier but no assumption-tier rule. The default pipeline
+  // feeds them from CSEConfig (passes/pipeline.cpp).
   explicit AlgebraicSimplifyPass(bool commutative = false,
                                  bool associative = false,
                                  bool unsafeFpIdentities = false,

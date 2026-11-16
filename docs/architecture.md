@@ -6,7 +6,7 @@ CSE（Common Subexpression Elimination）是一个独立的 C++17 优化器。�
 `//@cse` 标记（也识别 `// @cse`）的 C++ 源码，把每个标记区域独立地走一遍
 「Frontend → IR → Passes → Backend」，写出 `<input>.cse`。核心是构建期 DAG 去重与跨语句 CSE；FreeLB 的
 latset 解析、计数器传播与 `.ur.h` 生成位于 `plugins/freelb/`。`src/` 不依赖
-`plugins/`；项目行为经 `CSEConfig` 钩子与两个 pass 槽位注入。
+`plugins/`；项目行为经 `CSEConfig` 钩子与具名管线阶段（`PipelineBuilder`）注入。
 
 ## 架构
 
@@ -20,7 +20,7 @@ latset 解析、计数器传播与 `.ur.h` 生成位于 `plugins/freelb/`。`src
   先行切出。
 - **IR**：AST → DAG 节点图（构建期自然去重）+ 结构化语句树；节点身份、作用域、
   读写/别名模型都在这一层固定下来。
-- **Passes**：按 `PassManager::createDefault` 的顺序改写 IR，见「优化管线」。
+- **Passes**：按 `PipelineBuilder` 的 stage 顺序改写 IR，见「优化管线」。
 - **Backend**：`CodeGen` 把 IR 打印回 C++；结构体/模板参数经中性发射模型
   （`model/emit_model.h`）传入，后端不依赖前端 AST。括号、token 边界与 `for`
   初始化子句由 IR 与发射器保证。
@@ -59,6 +59,7 @@ src/
 ├── passes/
 │   ├── pass.h            # Pass 基类（效果保持 / 跨语句声明）
 │   ├── pass_manager.h/cpp # Pass 管理器
+│   ├── pipeline.h/cpp    # 具名阶段管线构建器（插件注入点）
 │   ├── loop_unroll.h/cpp # 计数循环展开
 │   ├── constant_fold.h/cpp    # 常量折叠
 │   ├── algebraic_simplify.h/cpp # 代数简化 + 强度削减 + 常量乘法合并
@@ -220,7 +221,8 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
 
 ## 优化管线
 
-默认管线按以下顺序执行（方括号为可选/受配置门控的环节）：
+默认管线按以下顺序执行（方括号为可选/受配置门控的环节；`Resolve` / `PostAlgebra`
+是 `AfterUnroll` / `AfterAlgebra` 两个插件阶段的旧称，阶段表见「插件注入」）：
 
 ```
 LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra]
@@ -230,10 +232,10 @@ LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra
 | Pass | 功能 |
 |------|------|
 | **LoopUnroll** | `for (i=0; i<N; ++i)` 展开为 N 条语句，并内联/改名循环体局部变量 |
-| **Resolve** | 插件 Pass（`resolvePass`）：解析 `latset::c/w` 为常量/点积（FreeLB） |
+| **Resolve** | 插件 Pass（`PipelineStage::AfterUnroll`）：解析 `latset::c/w` 为常量/点积（FreeLB） |
 | **ConstantFold** | 编译期计算常量表达式 |
 | **AlgebraicSimplify** | 精确恒等式始终运行；交换律排序与常量乘法合并受 `numeric_`/`allowFpReassoc` 门控；特殊值恒等式另有 `allowUnsafeFpIdentities` |
-| **PostAlgebra** | 插件 Pass 槽位（`postAlgebraPass`），FreeLB 注入 **CounterProp**：直线计数器解析（`tensor[i]→tensor[0]`）、降级向量局部索引（`unew[1]→unew_1`）、常量条件折叠 |
+| **PostAlgebra** | 插件 Pass（`PipelineStage::AfterAlgebra`），FreeLB 注入 **CounterProp**：直线计数器解析（`tensor[i]→tensor[0]`）、降级向量局部索引（`unew[1]→unew_1`）、常量条件折叠 |
 | **Reassociate** | 加法项按全局出现频率重排，使对称语句共享不变前缀（需 `assumeNumericAssociative` **且** `allowFpReassoc`） |
 | **CSEPass** | 跨语句公共子表达式提取（含干扰写检查，见安全模型第 3 条） |
 | **ExprRecombine** | 乘法因子提取（`-r` 启用；除法与不纯节点不参与） |
@@ -243,6 +245,34 @@ LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra
 
 ### 插件注入
 
+管线由 `PipelineBuilder`（`src/passes/pipeline.h`）构建：默认序列在构造函数里固定，
+每个可选环节旁都有一个具名阶段；即使相邻的 pass 被配置门控掉，阶段本身仍然存在，
+所以任何档位都能在同一个位置注入。
+
+| `PipelineStage` | 位置 |
+|---|---|
+| `AfterUnroll` | `LoopUnroll` 之后、常量折叠之前 |
+| `AfterAlgebra` | 第一次 `AlgebraicSimplify` 之后 |
+| `BeforeReassociate` | `AfterAlgebra` 之后、`Reassociate`/`BeforeCSE` 之前 |
+| `BeforeCSE` | `Reassociate`（若启用）之后、CSE 之前 |
+| `AfterCSE` | CSE 与可选的 `ExprRecombine` 块之后 |
+| `BeforeValueProp` | CSE/重组之后、值传播之前 |
+| `BeforeCleanup` | DCE 之后、`Cleanup` 之前 |
+| `BeforeEmit` | `Cleanup` 之后 |
+
+```cpp
+cse::PipelineBuilder builder(config, enableRecombine);
+builder.insert(cse::PipelineStage::AfterUnroll, resolvePass);
+builder.insert(cse::PipelineStage::AfterAlgebra, counterProp);
+PassManager pm = builder.build();
+```
+
+同一阶段的多次 `insert` 按插入顺序执行；null pass 被忽略。`build()` 消费 builder
+（每个 builder 只构建一次）。FreeLB 分别通过 `plugins/freelb/lattice_resolve` 与
+`counter_prop` 注入 `AfterUnroll` 与 `AfterAlgebra`，核心 `src/` 不依赖任何项目。
+
+旧的两个位置参数入口保留为兼容包装，内部就是上面的 builder：
+
 ```cpp
 static PassManager createDefault(const CSEConfig& config,
                                  bool enableRecombine = false,
@@ -250,10 +280,9 @@ static PassManager createDefault(const CSEConfig& config,
                                  std::unique_ptr<Pass> postAlgebraPass = nullptr);
 ```
 
-两个可选的项目专用 Pass 槽位：`resolvePass` 在循环展开之后、通用代数/CSE 之前
-运行；`postAlgebraPass` 在代数简化之后、`Reassociate`/`CSEPass` 之前运行。
-FreeLB 分别通过 `plugins/freelb/lattice_resolve` 与 `counter_prop` 提供，
-核心 `src/` 不依赖任何项目。
+`resolvePass` 等价于 `insert(PipelineStage::AfterUnroll, ...)`，`postAlgebraPass`
+等价于 `insert(PipelineStage::AfterAlgebra, ...)`。新插件代码应直接使用
+`PipelineBuilder`。
 
 ## Pass 行为
 

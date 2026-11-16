@@ -96,8 +96,8 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   `verify_zero_product_activity`（零恒等式**是否真的触发**：值判据对"没做"是失明的，不折叠同样得到正确结果，
   故直接数优化后 IR 里的乘节点，并断言 `assumeFloatOperands` 关闭时整型字面量那条仍保留）、
   `verify_cost`（成本口径本身：按引用次数计费而非唯一节点，在两者结果不同的形状上钉住）、
-  `verify_pipeline_order`（`PassManager::createDefault` 的 stage 顺序契约：精确比对 pass 名，
-  覆盖两个插件槽位与 `allowFpReassoc` 对 `Reassociate`/`ExprRecombine` 的门控）。
+  `verify_pipeline_order`（默认管线的 stage 顺序契约：精确比对 pass 名，
+  覆盖具名 stage 注入与 `allowFpReassoc` 对 `Reassociate`/`ExprRecombine` 的门控）。
 - **词法**：`verify_lexer`（token 普查；另以 `static_assert` 钉住 `Lexer`/`Parser` 不得由临时量构造——
   它们的输入是借用的，右值重载已 `delete`）。
 - **孪生差分**：`run_tests.sh` 的 `twin_run` 对表中标注孪生差分的夹具（以及
