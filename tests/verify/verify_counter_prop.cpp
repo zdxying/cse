@@ -24,6 +24,7 @@
 
 #include "backend/codegen.h"
 #include "config/cse_config.h"
+#include "frontend/ast_emit.h"
 #include "frontend/lexer.h"
 #include "frontend/parser.h"
 #include "lower/ir_builder.h"
@@ -47,7 +48,7 @@ std::string runCounterProp(const std::string& src) {
     cse::CounterPropPass pass(nullptr);
     pass.run(mod);
     cse::CodeGen cg;
-    out += cg.generate(mod, {}, {}, f->templateParams);
+    out += cg.generate(mod, {}, {}, cse::toEmitTemplateParams(f->templateParams));
   }
   return out;
 }

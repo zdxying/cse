@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "../analysis/purity.h"
 #include "../ir/dag_node.h"
 #include "../ir/ir_module.h"
 #include "../ir/ir_utils.h"

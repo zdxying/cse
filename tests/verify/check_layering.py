@@ -8,16 +8,15 @@ are tried) and classified into one of the source layers. The check then pins
 the allowed dependency edges, so a layering violation fails here instead of
 silently re-coupling the modules.
 
-Two edges are known PR2 work and therefore allowlisted, with the reason
-printed on every run:
+The boundary is enforced without exceptions. `src/model/` is a neutral leaf
+vocabulary (the emit model) that every other layer may include; no layer may
+include across the remaining boundaries unless the edge is listed below.
 
-  backend -> frontend   codegen still includes frontend/ast.h
-  ir      -> analysis   ir/ir_utils.h still includes analysis/purity.h
+The only exemption is the `src/ir/ir_builder.h` compatibility shim including
+../lower/ir_builder.h; the shim itself is not analysed (the implementation
+lives in lower/).
 
-`src/ir/ir_builder.h` is a compatibility shim including ../lower/ir_builder.h;
-the shim itself is exempt from analysis (the implementation lives in lower/).
-
-Exit 0 iff no unallowlisted violation exists.
+Exit 0 iff no violation exists.
 """
 
 import glob
@@ -33,6 +32,7 @@ INCLUDE_RE = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
 # Layer name -> repo-relative prefix. Order matters only for lookup.
 LAYERS = {
     "config": "src/config/",
+    "model": "src/model/",
     "frontend": "src/frontend/",
     "ir": "src/ir/",
     "lower": "src/lower/",
@@ -45,21 +45,19 @@ LAYERS = {
 # Allowed project-header edges. Every layer may include itself.
 ALLOWED = {
     "config": set(),
-    "frontend": {"config", "frontend"},
-    "ir": {"config", "ir"},
-    "lower": {"config", "frontend", "ir", "lower"},
-    "analysis": {"config", "ir", "analysis"},
-    "passes": {"config", "ir", "analysis", "passes"},
-    "backend": {"config", "ir", "backend"},
+    "model": set(),  # a neutral leaf: no project includes at all
+    "frontend": {"config", "model", "frontend"},
+    "ir": {"config", "model", "ir"},
+    "lower": {"config", "model", "frontend", "ir", "lower"},
+    "analysis": {"config", "model", "ir", "analysis"},
+    "passes": {"config", "model", "ir", "analysis", "passes"},
+    "backend": {"config", "model", "ir", "backend"},
     "plugins": set(LAYERS),  # a plugin may include anything
 }
 
-# Edges that are still present but scheduled for PR2. The value is the reason
-# printed on every run, so the debt stays visible.
-ALLOWLIST = {
-    ("backend", "frontend"): "codegen still includes frontend/ast.h (PR2)",
-    ("ir", "analysis"): "ir/ir_utils.h still includes analysis/purity.h (PR2)",
-}
+# Empty: the layering boundary has no debt edges left. The value would be the
+# reason printed on every run.
+ALLOWLIST = {}
 
 # Files that exist only to forward to their new home and are therefore not
 # classified themselves.

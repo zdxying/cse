@@ -5,18 +5,19 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../model/emit_model.h"
+
 namespace cse {
 
 class IRModule;
 class StmtIR;
 class DAGNode;
 struct AssignIR;
-struct StructDef;
-struct TemplateParam;
 
-// Holds optimized IRModules for struct methods (one per method).
+// Holds optimized IRModules for struct methods (one per method). The struct
+// description is owned by value, so a caller's AST may go away first.
 struct OptimizedStruct {
-  const StructDef* def;
+  StructEmitInfo def;
   std::vector<std::unique_ptr<IRModule>> methodModules;
 };
 
@@ -24,9 +25,10 @@ struct OptimizedStruct {
 // Handles operator precedence for parentheses and emits struct definitions.
 class CodeGen {
  public:
-  std::string generate(IRModule& module, const std::vector<StructDef*>& structDefs = {},
+  std::string generate(IRModule& module,
+    const std::vector<StructEmitInfo>& structDefs = {},
     const std::vector<OptimizedStruct>& optStructs = {},
-    const std::vector<TemplateParam>& funcTemplateParams = {});
+    const std::vector<EmitTemplateParam>& funcTemplateParams = {});
 
   // Emit only the statements of `module.body` at `indentLevel` indentation.
   // Used by external emitters to wrap an optimized method body.
@@ -41,7 +43,7 @@ class CodeGen {
   void emitAssignBody(const AssignIR* assign);
   std::string emitExpr(DAGNode* node);
   std::string makeIndent(int level) const;
-  void emitTemplateParams(const std::vector<TemplateParam>& params);
+  void emitTemplateParams(const std::vector<EmitTemplateParam>& params);
 
   std::ostringstream _out;
 };

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "../analysis/effects.h"
+#include "../analysis/purity.h"
 #include "../ir/ir_module.h"
 #include "../ir/ir_utils.h"
 #include "../ir/location.h"

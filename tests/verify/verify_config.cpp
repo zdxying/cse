@@ -11,6 +11,7 @@
 
 #include "backend/codegen.h"
 #include "config/cse_config.h"
+#include "frontend/ast_emit.h"
 #include "frontend/lexer.h"
 #include "frontend/parser.h"
 #include "lower/ir_builder.h"
@@ -34,7 +35,7 @@ std::string optimize(const std::string& src, const cse::CSEConfig& cfg) {
     auto pm = cse::PassManager::createDefault(cfg, false, nullptr, nullptr);
     pm.runAll(mod, false);
     cse::CodeGen cg;
-    out += cg.generate(mod, {}, {}, f->templateParams);
+    out += cg.generate(mod, {}, {}, cse::toEmitTemplateParams(f->templateParams));
   }
   return out;
 }

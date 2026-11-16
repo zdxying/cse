@@ -116,7 +116,8 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   `check_self_assign.py`（csegen 冒烟中对生成 `.ur.h` 断言无 `a[i] = a[i];`，注释盲）、
   `check_stmt_switches.py`（`StmtIRKind` 的 switch 须穷举，或在 `default:` 行标 `// partial:`）、
   `check_layering.py`（`src/` 与 `plugins/` 的 `#include "..."` 分层：按层允许边判定，
-  两条 PR2 债务边（backend→frontend、ir→analysis）带理由打印，`src/ir/ir_builder.h` 转发 shim 豁免）。
+  allowlist 为空、边界无例外；`src/model/` 是各层可包含的中性叶子词汇层（发射模型），
+  `src/ir/ir_builder.h` 转发 shim 豁免）。
 
 ## run_tests.sh 阶段
 
@@ -136,7 +137,7 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 8. 生成式差分模糊（`-s`，种子默认 1..32）：按种子生成程序 → 优化 → 编译 → 孪生逐位比对，
    并断言多数种子确实被优化；随后检查文法仍生成各类形状。
 9. 生成物可编译（每个夹具过 `g++ -fsyntax-only`，`features` / `cost_nested` 显式豁免）；
-   `StmtIRKind` switch 穷举检查；源码分层检查（`src/` 不得 include `plugins/`）。
+   `StmtIRKind` switch 穷举检查；源码分层检查（层间边按允许表判定，`src/` 不得 include `plugins/`）。
 10. `csegen` 冒烟（`tests/csegen/*.h` → `.ur.h`，覆盖率 0 skip）、自赋值守卫、
     指令区域拒绝、`--cost` 报告。
 11. FreeLB（可选，需 checkout）：lattice 漂移守卫 + `.ur.h` 校验。

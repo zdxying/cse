@@ -8,6 +8,7 @@
 
 #include "analysis/cost_model.h"
 #include "backend/codegen.h"
+#include "frontend/ast_emit.h"
 #include "frontend/diagnostics.h"
 #include "frontend/lexer.h"
 #include "frontend/parser.h"
@@ -76,12 +77,12 @@ static void optimizeFunctionsAndStructs(
     const std::string& latName, bool enableRecombine, bool collectCost,
     bool verbose, bool dumpIR, bool verify, OptResult& optResult) {
   // Optimize struct methods (each method gets its own IR pipeline). Pure data
-  // structs (no methods) are emitted once via `structPtrs` below.
+  // structs (no methods) are emitted once via `dataStructs` below.
   std::vector<cse::OptimizedStruct> optStructs;
   for (auto& sd : structs) {
     if (sd->methods.empty()) continue;
     cse::OptimizedStruct os;
-    os.def = sd.get();
+    os.def = cse::toStructEmitInfo(*sd);
     for (auto& method : sd->methods) {
       auto methodMod = std::make_unique<cse::IRModule>();
       cse::IRBuilder builder(methodMod.get(), config);
@@ -114,11 +115,11 @@ static void optimizeFunctionsAndStructs(
     optStructs.push_back(std::move(os));
   }
 
-  // Collect struct definition pointers (for pure data structs)
-  std::vector<cse::StructDef*> structPtrs;
+  // Collect emit descriptions for pure data structs
+  std::vector<cse::StructEmitInfo> dataStructs;
   for (auto& sd : structs) {
     if (sd->methods.empty()) {
-      structPtrs.push_back(sd.get());
+      dataStructs.push_back(cse::toStructEmitInfo(*sd));
     }
   }
 
@@ -155,23 +156,26 @@ static void optimizeFunctionsAndStructs(
     // Generate code (emit struct defs only before first function)
     cse::CodeGen codegen;
     if (emitStructs) {
-      optResult.code +=
-          codegen.generate(module, structPtrs, optStructs, func->templateParams);
+      optResult.code += codegen.generate(
+          module, dataStructs, optStructs,
+          cse::toEmitTemplateParams(func->templateParams));
       emitStructs = false;
     } else {
-      optResult.code += codegen.generate(module, {}, {}, func->templateParams);
+      optResult.code +=
+          codegen.generate(module, {}, {},
+                           cse::toEmitTemplateParams(func->templateParams));
     }
   }
 
   // If no functions, emit the structs on their own. This has to include the
-  // pure data structs (`structPtrs`): they are otherwise only emitted on the
+  // pure data structs (`dataStructs`): they are otherwise only emitted on the
   // first function iteration below, so a region that marks a data struct and
   // nothing else used to be dropped from the output entirely -- leaving the
   // file referencing a type that no longer exists.
-  if (funcs.empty() && (!structPtrs.empty() || !optStructs.empty())) {
+  if (funcs.empty() && (!dataStructs.empty() || !optStructs.empty())) {
     cse::IRModule emptyModule;
     cse::CodeGen codegen;
-    optResult.code += codegen.generate(emptyModule, structPtrs, optStructs);
+    optResult.code += codegen.generate(emptyModule, dataStructs, optStructs);
   }
 }
 

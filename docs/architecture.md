@@ -21,8 +21,9 @@ latset 解析、计数器传播与 `.ur.h` 生成位于 `plugins/freelb/`。`src
 - **IR**：AST → DAG 节点图（构建期自然去重）+ 结构化语句树；节点身份、作用域、
   读写/别名模型都在这一层固定下来。
 - **Passes**：按 `PassManager::createDefault` 的顺序改写 IR，见「优化管线」。
-- **Backend**：`CodeGen` 把 IR 打印回 C++；括号、token 边界与 `for` 初始化子句
-  由 IR 与发射器保证。
+- **Backend**：`CodeGen` 把 IR 打印回 C++；结构体/模板参数经中性发射模型
+  （`model/emit_model.h`）传入，后端不依赖前端 AST。括号、token 边界与 `for`
+  初始化子句由 IR 与发射器保证。
 
 每个区域独立处理：一个区域读不了不影响其余，解析失败的区域原样透传。
 
@@ -32,10 +33,13 @@ latset 解析、计数器传播与 `.ur.h` 生成位于 `plugins/freelb/`。`src
 src/
 ├── config/
 │   └── cse_config.h      # CSEConfig 配置结构
+├── model/
+│   └── emit_model.h      # 后端发射模型（中性词汇；不依赖其他层）
 ├── frontend/
 │   ├── token.h           # Token 类型定义
 │   ├── lexer.h/cpp       # 词法分析器（支持 CSEConfig）
 │   ├── ast.h             # AST 节点定义
+│   ├── ast_emit.h        # AST → 发射模型的适配
 │   ├── parser.h/cpp      # 递归下降解析器（支持 CSEConfig）
 │   ├── region_extractor.h/cpp  # //@cse 区域提取
 │   ├── diagnostics.h     # Diagnostic / CSEError
@@ -65,7 +69,7 @@ src/
 │   ├── dce.h/cpp         # 死代码消除
 │   └── cleanup.h/cpp     # 末段清扫
 ├── backend/
-│   └── codegen.h/cpp     # 代码生成
+│   └── codegen.h/cpp     # 代码生成（消费发射模型，不依赖 AST）
 └── analysis/
     ├── cost_model.h/cpp  # FLOP 成本分析
     ├── effects.h/cpp     # 可观察效果签名（效果保持 oracle 与 --verify 用）

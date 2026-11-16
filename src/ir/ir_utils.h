@@ -4,7 +4,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "../analysis/purity.h"
 #include "dag_node.h"
 #include "ir_module.h"
 #include "statement.h"

@@ -24,6 +24,7 @@
 
 #include "backend/codegen.h"
 #include "config/cse_config.h"
+#include "frontend/ast_emit.h"
 #include "frontend/lexer.h"
 #include "frontend/parser.h"
 #include "frontend/region_extractor.h"
@@ -216,7 +217,7 @@ BuildOut buildAll(const std::string& code) {
     IRBuilder builder(&mod, cfg);
     builder.buildFunction(*f);
     CodeGen codegen;
-    out.text += codegen.generate(mod, {}, {}, f->templateParams);
+    out.text += codegen.generate(mod, {}, {}, toEmitTemplateParams(f->templateParams));
     std::string d;
     dumpStmt(mod.body.get(), d);
     out.canon.push_back(std::move(d));

@@ -3,13 +3,12 @@
 #include <cmath>
 #include <unordered_set>
 
-#include "../frontend/ast.h"
 #include "../ir/ir_module.h"
 #include "../ir/statement.h"
 
 namespace cse {
 
-void CodeGen::emitTemplateParams(const std::vector<TemplateParam>& params) {
+void CodeGen::emitTemplateParams(const std::vector<EmitTemplateParam>& params) {
   if (params.empty()) return;
   _out << "template<";
   for (size_t i = 0; i < params.size(); i++) {
@@ -70,40 +69,41 @@ static bool childNeedsParens(const DAGNode* child, int parentPrec,
   return isRightChild;
 }
 
-std::string CodeGen::generate(IRModule& module, const std::vector<StructDef*>& structDefs,
+std::string CodeGen::generate(IRModule& module,
+  const std::vector<StructEmitInfo>& structDefs,
   const std::vector<OptimizedStruct>& optStructs,
-  const std::vector<TemplateParam>& funcTemplateParams) {
+  const std::vector<EmitTemplateParam>& funcTemplateParams) {
   _out.str("");
   _out.clear();
 
   // Emit structs without methods (pure data structs)
-  for (auto* sd : structDefs) {
-    emitTemplateParams(sd->templateParams);
-    _out << "struct " << sd->name << " {\n";
+  for (const auto& sd : structDefs) {
+    emitTemplateParams(sd.templateParams);
+    _out << "struct " << sd.name << " {\n";
     // Emit using declarations inside struct
-    for (auto& usingDecl : sd->usingDecls) {
-      _out << "    using " << usingDecl->aliasName << " = " << usingDecl->underlyingType << ";\n";
+    for (const auto& usingDecl : sd.usingDecls) {
+      _out << "    using " << usingDecl.aliasName << " = " << usingDecl.underlyingType << ";\n";
     }
-    for (auto& field : sd->fields) {
+    for (const auto& field : sd.fields) {
       _out << "    " << field.type << " " << field.name << ";\n";
     }
     _out << "};\n\n";
   }
 
   // Emit structs with optimized methods (inline definitions)
-  for (auto& os : optStructs) {
-    auto* sd = os.def;
-    emitTemplateParams(sd->templateParams);
-    _out << "struct " << sd->name << " {\n";
+  for (const auto& os : optStructs) {
+    const auto& sd = os.def;
+    emitTemplateParams(sd.templateParams);
+    _out << "struct " << sd.name << " {\n";
     // Emit using declarations inside struct
-    for (auto& usingDecl : sd->usingDecls) {
-      _out << "    using " << usingDecl->aliasName << " = " << usingDecl->underlyingType << ";\n";
+    for (const auto& usingDecl : sd.usingDecls) {
+      _out << "    using " << usingDecl.aliasName << " = " << usingDecl.underlyingType << ";\n";
     }
-    for (auto& field : sd->fields) {
+    for (const auto& field : sd.fields) {
       _out << "    " << field.type << " " << field.name << ";\n";
     }
     // Emit optimized method bodies inline
-    for (size_t i = 0; i < sd->methods.size(); i++) {
+    for (size_t i = 0; i < sd.methodCount; i++) {
       if (i < os.methodModules.size() && os.methodModules[i]) {
         auto* methodMod = os.methodModules[i].get();
         _out << "    " << methodMod->funcSig.returnType << " " << methodMod->funcSig.name
