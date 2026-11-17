@@ -39,7 +39,11 @@ LAYERS = {
     "analysis": "src/analysis/",
     "passes": "src/passes/",
     "backend": "src/backend/",
+    "driver": "src/driver/",
     "plugins": "plugins/",
+    # Last: only the root umbrella header matches this prefix. The specific
+    # layer prefixes above win because lookup is in insertion order.
+    "sdk": "src/",
 }
 
 # Allowed project-header edges. Every layer may include itself.
@@ -52,7 +56,15 @@ ALLOWED = {
     "analysis": {"config", "model", "ir", "analysis"},
     "passes": {"config", "model", "ir", "analysis", "passes"},
     "backend": {"config", "model", "ir", "backend"},
+    "driver": {
+        "config", "model", "frontend", "ir", "lower", "analysis", "passes",
+        "backend",
+    },
     "plugins": set(LAYERS),  # a plugin may include anything
+    "sdk": {  # the umbrella header may expose every core layer
+        "config", "model", "frontend", "ir", "lower", "analysis", "passes",
+        "backend", "driver",
+    },
 }
 
 # Empty: the layering boundary has no debt edges left. The value would be the

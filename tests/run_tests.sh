@@ -64,23 +64,51 @@ echo "=== installed headers + core library ==="
 PREFIX_DIR="$WORK/prefix/usr/local"
 make -C "$ROOT" install DESTDIR="$WORK/prefix" PREFIX=/usr/local >/dev/null
 cat > "$WORK/install_smoke.cpp" <<'EOF'
-#include "config/cse_config.h"
-#include "ir/ir_module.h"
-#include "lower/ir_builder.h"
-#include "passes/pass_manager.h"
+#include "cse.h"
+
+#include <memory>
+#include <string>
+
+// A consumer-defined pass: inserting it through the installed umbrella header
+// proves that the SDK is usable without the source tree or the plugin library.
+namespace {
+class TouchPass : public cse::Pass {
+ public:
+  explicit TouchPass(bool& ran) : _ran(ran) {}
+  std::string name() const override { return "Touch"; }
+  void run(cse::IRModule&) override { _ran = true; }
+
+ private:
+  bool& _ran;
+};
+}  // namespace
 
 int main() {
+  bool ran = false;
   cse::CSEConfig config;
-  cse::IRModule module;
-  auto pipeline = cse::PassManager::createDefault(config);
-  (void)pipeline;
-  return module.body ? 1 : 0;
+  cse::driver::OptimizeOptions options;
+  options.config = config;
+  options.stagePasses.push_back(
+      {cse::PipelineStage::BeforeEmit,
+       [&ran]() { return std::make_unique<TouchPass>(ran); }});
+
+  auto result = cse::driver::optimizeRegion(
+      "double f(double a, double b) {"
+      "  double x = a * b;"
+      "  double y = a * b;"
+      "  return x + y;"
+      "}",
+      options);
+  if (!ran) return 1;
+  if (result.outcome != cse::driver::RegionOutcome::Optimized) return 2;
+  if (result.code.find("_cse_") == std::string::npos) return 3;
+  return 0;
 }
 EOF
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -I"$PREFIX_DIR/include/cse" \
   "$WORK/install_smoke.cpp" "$PREFIX_DIR/lib/libcse.a" -o "$WORK/install_smoke"
 "$WORK/install_smoke"
-echo "ok    installed headers compile against the core library"
+echo "ok    installed umbrella compiles; a custom pass runs via the SDK"
 
 # ---------------------------------------------------------------------------
 # 1. cost regression: one stage per configuration.
@@ -1695,9 +1723,8 @@ fi
 echo "ok    statement-kind switches stay exhaustive (or marked partial:)"
 
 # The source-level module boundary: src/ and plugins/ may only include the
-# layers their dependency edge allows. Two edges are known PR2 work and are
-# allowlisted with a printed reason; `src/ir/ir_builder.h` is a forwarding shim
-# and is exempt.
+# layers their dependency edge allows. The allowlist is empty; the only exempt
+# file is the `src/ir/ir_builder.h` forwarding shim.
 if out="$(python3 "$VERIFY/check_layering.py" "$ROOT")"; then
   echo "$out" | sed 's/^/      /'
 else
@@ -1706,6 +1733,17 @@ else
   exit 1
 fi
 echo "ok    module layering (src/ does not include plugins/)"
+
+# The installed headers are the source-level SDK. Pin the public/internal split,
+# standalone compilation, and that the umbrella exposes exactly the public set.
+if out="$(python3 "$VERIFY/check_public_api.py" "$ROOT")"; then
+  echo "$out" | sed 's/^/      /'
+else
+  echo "FAIL  public API surface check" >&2
+  echo "$out" >&2
+  exit 1
+fi
+echo "ok    public API surface (umbrella + standalone headers)"
 
 # ---------------------------------------------------------------------------
 # 3. csegen smoke

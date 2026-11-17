@@ -125,17 +125,26 @@ plugins/                       -> 任意核心层
 - `bin/libcse.a` / `libcse.so`：只由 `src/` 对象组成；`bin/libcse_freelb.a`：
   只由 `plugins/freelb/` 对象组成。`bin/cse` / `csegen` 静态链接两者。
 - `make test` 断言核心库不含 plugin 对象，并在安装到临时 prefix 后用
-  `include/cse/` + `libcse.a` 编译运行一个 smoke。
+  `include/cse/` + `libcse.a` 编译运行一个 smoke：它只包含 `cse.h`，定义第三方
+  自定义 pass、经 `PipelineBuilder` 注入，并由 `driver::optimizeRegion` 运行。
 - `make install` 安装核心静态/动态库、`cse`/`csegen` 与 `include/cse/`；插件库与
   插件头文件不安装。消费方用 `-I$(PREFIX)/include/cse`。
 
 ### 公共 API
 
-安装头文件暴露核心流水线的接口：`CSEConfig`、`IRBuilder`、`IRModule`、`Pass`、
-`PassManager` / `PipelineBuilder`、`CodeGen`、`Lexer` / `Parser` /
-`RegionExtractor`，`driver::optimizeRegion`（region 级的 parse → pipeline → emit）
-与 `driver::optimizeFile`（区域提取、拼装、诊断与退出码），以及 `analysis/` 与
-`ir/` 的查询（纯度、效果、位置/别名、成本）。
+`src/cse.h` 是公共 umbrella 头，消费方用 `#include "cse.h"` 即可拿到稳定面：
+`CSEConfig`、`IRBuilder`、`IRModule`、`Pass`、`PassManager` / `PipelineBuilder`、
+`CodeGen`、`Lexer` / `Parser` / `RegionExtractor`，`driver::optimizeRegion`
+（region 级的 parse → pipeline → emit）与 `driver::optimizeFile`（区域提取、
+拼装、诊断与退出码），以及 `analysis/` 与 `ir/` 的查询（纯度、效果、位置/别名、
+成本）。
+
+公共头与内部头的划分由 `tests/verify/check_public_api.py` 强制：每个头必须
+显式归类；公共头只能 include 公共头且能独立编译；umbrella 必须覆盖全部公共头。
+内部头包括兼容 shim（`frontend/cse_config.h`、`ir/ir_builder.h`）、调试打印
+（`ir/ir_printer.h`）与具体 pass 头（组合通过 `PipelineBuilder`，不直接依赖
+pass 类）。内部头仍随 `make install` 安装，但不属于稳定性承诺。
+
 这些都是 C++ 源码级接口；当前没有 ABI 版本或 symbol visibility 承诺
 （`libcse.so` 默认导出）。`PassManager::createDefault` 保留为兼容入口，新扩展应使用
 `PipelineBuilder` 的具名阶段。

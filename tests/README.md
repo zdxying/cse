@@ -130,7 +130,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   `check_stmt_switches.py`（`StmtIRKind` 的 switch 须穷举，或在 `default:` 行标 `// partial:`）、
   `check_layering.py`（`src/` 与 `plugins/` 的 `#include "..."` 分层：按层允许边判定，
   allowlist 为空、边界无例外；`src/model/` 是各层可包含的中性叶子词汇层（发射模型），
-  `src/ir/ir_builder.h` 转发 shim 豁免）。
+  `src/ir/ir_builder.h` 转发 shim 豁免）、
+  `check_public_api.py`（安装面的公共/内部头划分：每个头显式归类、公共头只 include
+  公共头且能独立编译、`src/cse.h` umbrella 覆盖全部公共头）。
 
 ## run_tests.sh 阶段
 
@@ -162,8 +164,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 `make test` 在任何优化测试之前断言：`bin/libcse.a` 不含 `counter_prop.o`、`cuda_skip.o`、
 `lattice_resolve.o`、`ur_emit.o`，且 `bin/libcse_freelb.a` 单独包含它们；随后
 `make install DESTDIR=$WORK/prefix`，用安装后的 `include/cse/` + `libcse.a` 编译并运行
-一个 smoke。`verify_counter_prop` 链接插件库 + 核心库；其它库级 verifier 只链接核心库。
-插件库与插件头文件不安装。
+一个 smoke：只包含 `cse.h`，定义第三方自定义 pass、经 `PipelineBuilder` 注入，并由
+`driver::optimizeRegion` 运行。`verify_counter_prop` 链接插件库 + 核心库；其它库级
+verifier 只链接核心库。插件库与插件头文件不安装。
 
 ## 约定
 
