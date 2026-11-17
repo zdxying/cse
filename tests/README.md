@@ -83,12 +83,19 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 - **缺陷钉**（按夹具定制，见上表）：`#include "X.cpp.cse"`，比 `sf_`/`ref_` 的值。
   多数在 default 与 `-s` 两档各编译一次（`_safe` 变体，用 `-I` 指向该档输出目录）。
 - **扫描 oracle**（5 个）：遍历 `tests/fixtures/*.cpp`，逐区域判结构性质，不依赖具体缺陷。
+  幂等 oracle 在 conservative、aggressive 与 aggressive+recombine 三档运行；效果保持、
+  pass 契约与 IR 不变量在 default 与 recombine 两档运行（recombine 档把 `ExprRecombine`
+  纳入检查）；round-trip 不跑 pass，profile 无关。
 - **库级**：`verify_config`（`CSEConfig` 契约，CLI 够不到的开关）、`verify_builder_guards`
   （空语句槽位的 builder 守卫，parser 保证不可达）、`verify_counter_prop`（`CounterPropPass`
-  的嵌套作用域 copy-in 种子：CLI 不注入该 Pass，故直接驱动它，判别循环自写计数器不再被误折）、
+  的嵌套作用域 copy-in 种子、幂等与效果保持：CLI 不注入该 Pass，故直接驱动它；判别循环自写计数器
+  不再被误折，并检查每个场景二次运行不变、效果多重集与顺序不变）、
   `verify_write_set`（写集**类级**判据：按形状表断言闭包后的写集根集合，覆盖 for-init 引用、
   decl-init、元素 store 下标、引用链、不纯调用通配；形状表是人工枚举的，新增形状需加一行）、
   `verify_purity`（纯度问题的浅/深区分：`isReferentiallyTransparent` 与节点 `pure` 标志）、
+  `verify_call_purity`（调用分类边界：qualified builtin 才查白名单，bare/member 不查；
+  `CSEConfig::isPureFunction` 注册表；纯调用驻留、非纯不驻留；`hasObservableEffect == !pure`。
+  注册表本身仍是 ground truth，错误注册无法从 IR 自证）、
   `verify_pp_extraction`（预处理指令判定：`TokenType::PreprocessorDirective` 与
   `CSERegion::hasDirectives`，区分注释后的 `#if` 与注释/字符串里的 `#`）、
   `verify_node_identity`（节点身份表 `CSE_DAGNODE_IDENTITY_FIELDS` 的漂移守卫：凡改变节点语义的字段，
@@ -130,9 +137,10 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 3. 深度与错误隔离：表达式嵌套上限（超限区域透传、`CSE-PARSE-DEPTH`、退出 3）；
    `error containment`：一个区域失败不得拖垮整文件（退出 2），全部失败退出 3 且仍产出。
 4. 数值校验器（default + `-s` + `-r`），含预处理指令区域的双档验证。
-5. 库级：config 契约、pipeline 顺序契约、counter-prop 嵌套作用域、builder 守卫、零恒等式触发面、成本口径规则、
-   写集形状、纯度问题、预处理指令提取、节点身份表。
-6. 扫描 oracle：round-trip / 幂等 / 效果保持 / pass 契约 / IR 不变量（含 `bin/cse --verify`）。
+5. 库级：config 契约、pipeline 顺序契约、counter-prop 嵌套作用域/幂等/效果、builder 守卫、
+   零恒等式触发面、成本口径规则、写集形状、纯度问题、调用分类、预处理指令提取、节点身份表。
+6. 扫描 oracle：round-trip / 幂等 / 效果保持 / pass 契约 / IR 不变量（含 `bin/cse --verify`）；
+   后四者在 conservative/aggressive/recombine 三档运行。
 7. 词法普查、区域覆盖上报、outcome 契约、marker 鲁棒性、token 边界、孪生差分。
 8. 生成式差分模糊（`-s`，种子默认 1..32）：按种子生成程序 → 优化 → 编译 → 孪生逐位比对，
    并断言多数种子确实被优化；随后检查文法仍生成各类形状。

@@ -16,7 +16,9 @@
 //
 // Two layers: unit checks on the comparison itself (so the oracle is known to
 // fire), then a sweep over every fixture region with the check enabled on a real
-// pipeline.
+// pipeline. The sweep runs the aggressive profile twice: once without
+// recombination, and once with it, so ExprRecombine is held to the same contract
+// as the default pipeline passes.
 //
 // Usage: verify_effect_preservation <fixture.cpp> [more fixtures...]
 //   Exit 0 iff every region preserves its effects.
@@ -137,10 +139,7 @@ void counterChecks() {
 // --- layer 3: every fixture region preserves its effects --------------------
 
 Result checkRegion(const std::string& src, std::string& msg) {
-  CSEConfig cfg;
-  cfg.assumeNumericCommutative = true;
-  cfg.assumeNumericAssociative = true;
-  cfg.allowFpReassoc = true;
+  const CSEConfig cfg = aggressive();
 
   std::vector<Token> tokens;
   Parser::ParseResult res;
@@ -159,18 +158,21 @@ Result checkRegion(const std::string& src, std::string& msg) {
   }
 
   for (const auto& f : res.functions) {
-    IRModule mod;
-    IRBuilder builder(&mod, cfg);
-    builder.buildFunction(*f);
+    for (bool recombine : {false, true}) {
+      IRModule mod;
+      IRBuilder builder(&mod, cfg);
+      builder.buildFunction(*f);
 
-    auto pm = PassManager::createDefault(cfg, false, nullptr, nullptr);
-    pm.setCheckEffects(true);
-    pm.runAll(mod, false);
+      auto pm = PassManager::createDefault(cfg, recombine, nullptr, nullptr);
+      pm.setCheckEffects(true);
+      pm.runAll(mod, false);
 
-    if (!pm.effectViolations().empty()) {
-      msg = "function '" + f->name + "':\n";
-      for (const auto& v : pm.effectViolations()) msg += v;
-      return Result::Fail;
+      if (!pm.effectViolations().empty()) {
+        msg = std::string(recombine ? "[recombine] " : "[default] ") +
+              "function '" + f->name + "':\n";
+        for (const auto& v : pm.effectViolations()) msg += v;
+        return Result::Fail;
+      }
     }
   }
   return Result::Pass;

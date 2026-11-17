@@ -951,8 +951,10 @@ echo "ok    pipeline order"
 # The discriminating case (a loop that writes its own counter) folds to a wrong
 # index without the entry-seed fix; the rest pin that it does not over-correct.
 echo "=== counter-prop nested scopes ==="
-# counter_prop lives in the FreeLB plugin tree (its only consumer), so the
-# verifier compiles against both roots.
+# The verifier also checks that every scenario is idempotent and preserves the
+# effect multiset and order -- the pass is outside the default pipeline, so the
+# sweep oracles never see it. counter_prop lives in the FreeLB plugin tree (its
+# only consumer), so the verifier compiles against both roots.
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" -I"$ROOT/plugins/freelb" \
   "$VERIFY/verify_counter_prop.cpp" \
   "$ROOT/bin/libcse.a" -o "$WORK/v_counter_prop"
@@ -1011,6 +1013,15 @@ echo "=== purity questions ==="
 "$WORK/v_purity" | grep -q "ALL PURITY CHECKS PASSED"
 echo "ok    purity questions"
 
+# The call classifier (IRBuilder::isPureCallee) decides whether a call is
+# interned and whether discarding it is observable. Pin the qualified/bare/
+# member boundary and the project registry hook through the real builder.
+echo "=== call classification ==="
+"$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
+  "$VERIFY/verify_call_purity.cpp" "$ROOT/bin/libcse.a" -o "$WORK/v_call_purity"
+"$WORK/v_call_purity" | grep -q "ALL CALL-PURITY CHECKS PASSED"
+echo "ok    call classification (qualified builtin, bare/member, registry)"
+
 # The lexer is the single authority for "is this a preprocessing directive", and
 # the region extractor's flag follows from its token stream. Pinned directly, in
 # both directions: a directive that follows a comment on the same line must be
@@ -1060,7 +1071,9 @@ fi
 #      reorders operands (reassociation) is not mistaken for a change. Surfaces
 #      passes whose result depends on how many times they run -- e.g. the
 #      algebraic pass once rewrote `x * 2.0` to `2.0 * x` and only strength-
-#      reduced it to `x + x` on a second application.
+#      reduced it to `x + x` on a second application. The verifier runs the
+#      conservative, aggressive and aggressive+recombine profiles, so the
+#      optional ExprRecombine pass is covered too.
 # ---------------------------------------------------------------------------
 echo "=== pass idempotence ==="
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
@@ -1081,7 +1094,8 @@ fi
 #       mayDuplicateEffects, add one. Catches `2*f() -> f()+f()`, DCE deleting
 #       `unused = y++`, and an algebraic identity discarding an effectful
 #       operand. Unit checks prove the oracle fires; the sweep runs it over
-#       every fixture region.
+#       every fixture region twice, without and with recombination, so
+#       ExprRecombine is held to the same contract.
 # ---------------------------------------------------------------------------
 echo "=== effect preservation ==="
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
@@ -1101,7 +1115,8 @@ fi
 # 2c'''. pass contracts (Phase D5): every pass wired into the pipeline must be
 #        able to fire (a pass that changes nothing across the whole suite is
 #        dead or gated shut -- how `-s -r` silently dropped recombination), and
-#        only LoopUnroll may forgo effect preservation.
+#        only LoopUnroll may forgo effect preservation. Recombination is on, so
+#        ExprRecombine must fire somewhere.
 # ---------------------------------------------------------------------------
 echo "=== pass contracts ==="
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
@@ -1118,9 +1133,10 @@ fi
 # ---------------------------------------------------------------------------
 # 2c''''. IR invariant gate (Phase D6): run the whole pipeline over every
 #         fixture with the invariant checks on (IRModule::verify() plus effect
-#         preservation), and drive the same through the driver's --verify flag.
-#         `make sanitize` runs this stage under ASan/UBSan. Exit 4 means a pass
-#         broke an invariant; no fixture may produce it.
+#         preservation), once without and once with recombination, and drive
+#         the same through the driver's --verify flag. `make sanitize` runs
+#         this stage under ASan/UBSan. Exit 4 means a pass broke an invariant;
+#         no fixture may produce it.
 # ---------------------------------------------------------------------------
 echo "=== IR invariant gate ==="
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \

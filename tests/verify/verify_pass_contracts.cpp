@@ -14,6 +14,11 @@
 //     preservesEffects). Only loop unrolling may say no. This pins the set so a
 //     new pass that quietly stops preserving effects cannot slip in unnoticed.
 //
+// The sweep enables recombination. ExprRecombine is not in the default
+// pipeline, so without it the `-r` pass would be wired nowhere and its activity
+// would go unchecked -- the same "registered but never fires" gap this oracle
+// exists to close.
+//
 // Usage: verify_pass_contracts <fixture.cpp> [more fixtures...]
 //   Exit 0 iff every pass fires somewhere and the effect contracts are as
 //   expected.
@@ -77,7 +82,8 @@ int main(int argc, char** argv) {
         IRBuilder builder(&mod, cfg);
         builder.buildFunction(*f);
 
-        auto pm = PassManager::createDefault(cfg, false, nullptr, nullptr);
+        auto pm = PassManager::createDefault(cfg, /*enableRecombine=*/true,
+                                            nullptr, nullptr);
         for (const auto& pass : pm.passes()) {
           const std::string before = dumpModule(mod);
           pass->run(mod);
@@ -126,7 +132,7 @@ int main(int argc, char** argv) {
   // that silently starts reusing across statements without declaring -- is a
   // miscompile waiting for a fixture, so the contract is pinned here.
   // counter-prop also builds an AliasInfo but is not in the default pipeline
-  // (FreeLB injects it through the PostAlgebra slot), so it never appears in
+  // (FreeLB injects it at the AfterAlgebra stage), so it never appears in
   // `pm.passes()` here; its declaration is pinned by verify_counter_prop.
   const std::set<std::string> crossExpected = {"CSE", "LoopUnroll", "Cleanup",
                                                "dce", "value-prop"};

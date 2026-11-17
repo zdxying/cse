@@ -114,7 +114,7 @@ code; some print a banner the harness checks. `tests/README.md` is the inventory
 | one pass, or a pass rule | `make test`, plus `verify_pass_contracts` and `verify_ir_idempotence` |
 | frontend lexer/parser | `make test`; `verify_lexer` and the `frontend_*` fixtures |
 | IR node, identity, slots | `make test`; `verify_node_identity`, `verify_ir_invariants` |
-| purity, write sets, aliasing | `make test`; `verify_purity`, `verify_write_set` |
+| purity, write sets, aliasing | `make test`; `verify_purity`, `verify_call_purity`, `verify_write_set` |
 | cost model | `make test`; `verify_cost`; re-baseline pins and explain the delta |
 | `plugins/freelb`, `csegen` | `make test`; `tests/csegen` smoke, `csegen --cost`; FreeLB verifiers when a checkout exists |
 | a new fixture | register it in `tests/README.md` and `run_tests.sh` with a cost pin or a verifier |

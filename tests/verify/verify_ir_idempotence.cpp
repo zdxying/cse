@@ -18,8 +18,10 @@
 // exactly the fields that define node identity.
 //
 // Usage: verify_ir_idempotence <fixture.cpp> [more fixtures...]
-//   Extracts every //@cse region and checks each function under both the
-//   conservative and the aggressive configuration. Exit 0 iff all pass.
+//   Extracts every //@cse region and checks each function under the
+//   conservative, aggressive and aggressive+recombine configurations. The last
+//   one wires in ExprRecombine, which the default pipeline never builds unless
+//   the caller asks for it. Exit 0 iff all pass.
 
 #include <cstdio>
 #include <fstream>
@@ -46,7 +48,7 @@ namespace {
 // pass, so each pass is checked on the input it would actually see (with the
 // caveat that earlier passes ran twice).
 Result checkRegion(const std::string& src, const CSEConfig& cfg,
-                   std::string& msg) {
+                   bool enableRecombine, std::string& msg) {
   std::vector<Token> tokens;
   Parser::ParseResult res;
   try {
@@ -68,7 +70,7 @@ Result checkRegion(const std::string& src, const CSEConfig& cfg,
     IRBuilder builder(&mod, cfg);
     builder.buildFunction(*f);
 
-    auto pm = PassManager::createDefault(cfg, false, nullptr, nullptr);
+    auto pm = PassManager::createDefault(cfg, enableRecombine, nullptr, nullptr);
     for (const auto& pass : pm.passes()) {
       pass->run(mod);
       const std::string once = dumpModule(mod);
@@ -97,7 +99,10 @@ int main(int argc, char** argv) {
   const struct {
     const char* name;
     CSEConfig cfg;
-  } profiles[] = {{"conservative", conservative()}, {"aggressive", aggressive()}};
+    bool recombine;
+  } profiles[] = {{"conservative", conservative(), false},
+                  {"aggressive", aggressive(), false},
+                  {"recombine", aggressive(), true}};
 
   for (int ai = 1; ai < argc; ++ai) {
     bool ok = false;
@@ -111,12 +116,12 @@ int main(int argc, char** argv) {
       // A directive is outside the modelled language; the driver passes such a
       // region through, so there is no pass pipeline to hold to idempotence.
       if (r.hasDirectives) {
-        skipped += static_cast<int>(2);
+        skipped += static_cast<int>(sizeof(profiles) / sizeof(profiles[0]));
         continue;
       }
       for (const auto& prof : profiles) {
         std::string msg;
-        switch (checkRegion(r.code, prof.cfg, msg)) {
+        switch (checkRegion(r.code, prof.cfg, prof.recombine, msg)) {
           case Result::Pass:
             ++checked;
             break;

@@ -1,7 +1,9 @@
 // IR invariant gate.
 //
 // Runs the full pass pipeline over every fixture region with the invariant
-// checks turned on, and asserts they hold:
+// checks turned on, and asserts they hold. Each region is checked twice: without
+// recombination, and with ExprRecombine wired in, so the optional -r pass is
+// held to the same IR invariants as the default pipeline.
 //
 //   * IRModule::verify() -- every owned node's hash still describes it, no
 //     dangling operand, no two interned nodes denote the same node (D1);
@@ -288,7 +290,7 @@ bool checkScopes(IRModule& mod,
 namespace {
 
 Result checkRegion(const std::string& src, const CSEConfig& cfg,
-                   std::string& msg) {
+                   bool enableRecombine, std::string& msg) {
   std::vector<Token> tokens;
   Parser::ParseResult res;
   try {
@@ -318,7 +320,7 @@ Result checkRegion(const std::string& src, const CSEConfig& cfg,
     collectDeclared(mod.body.get(), declared);
     for (const auto& p : mod.funcSig.params) declared.insert(p.name);
 
-    auto pm = PassManager::createDefault(cfg, false, nullptr, nullptr);
+    auto pm = PassManager::createDefault(cfg, enableRecombine, nullptr, nullptr);
     pm.setCheckEffects(true);
     pm.runAll(mod, false);  // calls verify() after every pass
 
@@ -362,7 +364,16 @@ int main(int argc, char** argv) {
       argc, argv, "ir-invariants", "regions",
       /*countAllRegions=*/false, /*printSkips=*/false,
       [](const std::string& code, std::string& msg) {
-        return checkRegion(code, aggressive(), msg);
+        for (bool recombine : {false, true}) {
+          std::string detail;
+          const Result r = checkRegion(code, aggressive(), recombine, detail);
+          if (r != Result::Pass) {
+            msg = std::string(recombine ? "[recombine] " : "[default] ") +
+                  detail;
+            return r;
+          }
+        }
+        return Result::Pass;
       });
   if (rc == 0) std::printf("IR-INVARIANTS OK\n");
   return rc;
