@@ -123,4 +123,8 @@ noAlias, assumeFloatOperands}` 与 `PipelineBuilder`（具名阶段
 「优化管线」；FreeLB 的实现全部在 `plugins/freelb/`（`config.h`、
 `lattice_resolve`、`counter_prop`、`ur_emit`、`cuda_skip` 与两个入口）。
 
+构建产物同样分开：`bin/libcse.a` / `libcse.so` 只含 `src/` 对象，FreeLB 实现在
+`bin/libcse_freelb.a`，`cse` / `csegen` 静态链接两者；`make install` 只安装核心库与
+`include/cse` 头文件，插件库与插件头不安装。
+
 `tests/csegen/*.h` 与 `tests/verify/check_lattice.py` 是 FreeLB 专属测试。

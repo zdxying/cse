@@ -603,25 +603,30 @@ C1 是纯性能项，随时可做，判据是单遍化后 FLOP 与数值校验�
 
 ## 构建
 
-仓库产出静态库、动态库与两个可执行文件：
+仓库产出核心静态库/动态库、FreeLB 插件静态库与两个可执行文件：
 
 ```
 bin/
-├── libcse.a      # 静态库
-├── libcse.so     # 动态库
-├── cse           # 通用 CSE CLI（静态链接 libcse.a）
-└── csegen        # FreeLB .ur.h 生成器（静态链接 libcse.a）
+├── libcse.a          # 核心库（仅 src/ 对象）
+├── libcse.so         # 核心库（仅 src/ 对象）
+├── libcse_freelb.a   # FreeLB 插件（仅 plugins/freelb/ 对象）
+├── cse               # CSE CLI（FreeLB profile；静态链接核心库 + 插件库）
+└── csegen            # FreeLB .ur.h 生成器（静态链接核心库 + 插件库）
 ```
 
-两个入口分别在 `plugins/freelb/cse_main.cpp` 与 `plugins/freelb/ur_emit_main.cpp`；
-库目标由 `src/` 与 `plugins/freelb/` 下除这两个入口外的全部 `.cpp` 组成。
+两个入口分别在 `plugins/freelb/cse_main.cpp` 与 `plugins/freelb/ur_emit_main.cpp`。
+核心库由 `src/` 的 `.cpp` 组成，`libcse_freelb.a` 由 `plugins/freelb/` 下除两个
+入口外的 `.cpp` 组成；`cse`/`csegen` 静态链接两者。`make install` 把核心头文件
+按 `src/` 的目录结构装到 `$(PREFIX)/include/cse/`，消费方用
+`-I$(PREFIX)/include/cse` 即可包含 `ir/ir_module.h` 等；插件库与插件头文件不安装，
+FreeLB 集成通过随附的两个可执行文件。
 
 ```bash
-make          # 构建静态库、动态库与 bin/cse、bin/csegen
+make          # 构建核心静态/动态库、插件库与 bin/cse、bin/csegen
 make test     # 自动构建后运行回归（tests/run_tests.sh）
 make sanitize # ASan/UBSan 下重建并跑同一脚本
 make release  # OPT=-O2 重新构建
-make install PREFIX=/usr/local DESTDIR=  # 安装 cse/csegen 与 libcse.a/.so
+make install PREFIX=/usr/local DESTDIR=  # 安装 cse/csegen、核心库与 include/cse 头文件
 make clean    # 清理
 
 ./bin/cse input.cpp -c         # 分析 FLOP 成本（--json 输出 JSON）

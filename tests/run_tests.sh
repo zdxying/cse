@@ -41,6 +41,48 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 # ---------------------------------------------------------------------------
+# 0. artifact boundary: the core library must not contain plugin objects, and
+#    the installed core library plus include/cse must be usable from a clean
+#    translation unit.
+# ---------------------------------------------------------------------------
+echo "=== library boundary ==="
+core_members="$(ar t "$ROOT/bin/libcse.a")"
+if grep -qE '^(counter_prop|cuda_skip|lattice_resolve|ur_emit)\.o$' <<<"$core_members"; then
+  echo "FAIL  bin/libcse.a contains a FreeLB plugin object" >&2
+  exit 1
+fi
+plugin_members="$(ar t "$ROOT/bin/libcse_freelb.a")"
+for obj in counter_prop.o cuda_skip.o lattice_resolve.o ur_emit.o; do
+  if ! grep -qx "$obj" <<<"$plugin_members"; then
+    echo "FAIL  bin/libcse_freelb.a is missing $obj" >&2
+    exit 1
+  fi
+done
+echo "ok    core and FreeLB plugin libraries are separate"
+
+echo "=== installed headers + core library ==="
+PREFIX_DIR="$WORK/prefix/usr/local"
+make -C "$ROOT" install DESTDIR="$WORK/prefix" PREFIX=/usr/local >/dev/null
+cat > "$WORK/install_smoke.cpp" <<'EOF'
+#include "config/cse_config.h"
+#include "ir/ir_module.h"
+#include "lower/ir_builder.h"
+#include "passes/pass_manager.h"
+
+int main() {
+  cse::CSEConfig config;
+  cse::IRModule module;
+  auto pipeline = cse::PassManager::createDefault(config);
+  (void)pipeline;
+  return module.body ? 1 : 0;
+}
+EOF
+"$CXX" $EXTRA_CXXFLAGS -std=c++17 -I"$PREFIX_DIR/include/cse" \
+  "$WORK/install_smoke.cpp" "$PREFIX_DIR/lib/libcse.a" -o "$WORK/install_smoke"
+"$WORK/install_smoke"
+echo "ok    installed headers compile against the core library"
+
+# ---------------------------------------------------------------------------
 # 1. cost regression: one stage per configuration.
 #    $1 label  $2 extra cse flags  $3 output subdirectory
 #    remaining args: fixture=expected-flops
@@ -965,7 +1007,7 @@ echo "=== counter-prop nested scopes ==="
 # only consumer), so the verifier compiles against both roots.
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" -I"$ROOT/plugins/freelb" \
   "$VERIFY/verify_counter_prop.cpp" \
-  "$ROOT/bin/libcse.a" -o "$WORK/v_counter_prop"
+  "$ROOT/bin/libcse_freelb.a" "$ROOT/bin/libcse.a" -o "$WORK/v_counter_prop"
 "$WORK/v_counter_prop" | grep -q "ALL COUNTER-PROP CHECKS PASSED"
 echo "ok    counter-prop"
 

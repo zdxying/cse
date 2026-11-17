@@ -154,6 +154,14 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
     指令区域拒绝、`--cost` 报告。
 11. FreeLB（可选，需 checkout）：lattice 漂移守卫 + `.ur.h` 校验。
 
+## 构建产物边界
+
+`make test` 在任何优化测试之前断言：`bin/libcse.a` 不含 `counter_prop.o`、`cuda_skip.o`、
+`lattice_resolve.o`、`ur_emit.o`，且 `bin/libcse_freelb.a` 单独包含它们；随后
+`make install DESTDIR=$WORK/prefix`，用安装后的 `include/cse/` + `libcse.a` 编译并运行
+一个 smoke。`verify_counter_prop` 链接插件库 + 核心库；其它库级 verifier 只链接核心库。
+插件库与插件头文件不安装。
+
 ## 约定
 
 - `//@cse` 标记区域；`// @cse`（带空格）同样识别，行尾文本原样保留。

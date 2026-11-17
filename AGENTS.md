@@ -2,9 +2,10 @@
 
 CSE is a standalone C++17 common-subexpression-elimination optimizer for C++. It
 rewrites `//@cse`-marked functions/declarations and writes `<input>.cse`: one
-library (static and shared), two executables (`cse`, `csegen`), no dependencies
-beyond the standard library (`make test` also needs Python 3). It is also the
-engine behind FreeLB's generated `.ur.h` headers, integrated in `plugins/freelb/`.
+core library (static and shared), a FreeLB plugin library, two executables
+(`cse`, `csegen`), no dependencies beyond the standard library (`make test` also
+needs Python 3). It is also the engine behind FreeLB's generated `.ur.h` headers,
+integrated in `plugins/freelb/`.
 
 This file holds only what the code will not tell you. Read `docs/architecture.md`
 before touching `src/`; the fixture inventory is `tests/README.md`. If this file

@@ -4,7 +4,7 @@
 
 CSE 分析你用 `//@cse` 标记的函数，找出跨语句重复的计算，并把去重后的区域写回。
 它是独立的 C++17 工具，采用受 LLVM 启发的四段流水线 **前端 → IR → Pass → 后端**，
-以「库 + 两个可执行文件」的形式交付。
+以「核心库 + FreeLB 插件库 + 两个可执行文件」的形式交付。
 
 ```cpp
 //@cse
@@ -52,12 +52,16 @@ LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra
 ## 构建
 
 ```bash
-make            # 生成 bin/cse、bin/csegen、bin/libcse.a、bin/libcse.so
+make            # 生成 bin/cse、bin/csegen、bin/libcse.a、bin/libcse.so、bin/libcse_freelb.a
 make test       # 构建并运行完整回归
 make release    # 清理后以 -O2 重新构建
-make install PREFIX=/usr/local DESTDIR=
+make install PREFIX=/usr/local DESTDIR=  # cse/csegen、核心库与 include/cse 头文件
 make clean
 ```
+
+`libcse.a`/`libcse.so` 只含 `src/` 对象；FreeLB 插件单独归档为
+`libcse_freelb.a`，由两个可执行文件静态链接。`make install` 安装核心库与
+`$(PREFIX)/include/cse` 头文件；插件库与插件头文件保留在构建层。
 
 ## 用法
 

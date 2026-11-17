@@ -5,8 +5,8 @@
 CSE analyzes the functions you mark with `//@cse`, finds redundant computation
 across statements, and rewrites the region with the duplicates removed. It is a
 standalone C++17 tool built on an LLVM-inspired four-stage pipeline —
-**Frontend → IR → Passes → Backend** — and ships as a library plus two
-executables.
+**Frontend → IR → Passes → Backend** — and ships as a core library, a FreeLB
+plugin library, and two executables.
 
 ```cpp
 //@cse
@@ -61,12 +61,17 @@ documented in [docs/architecture.md](docs/architecture.md).
 ## Build
 
 ```bash
-make            # bin/cse, bin/csegen, bin/libcse.a, bin/libcse.so
+make            # bin/cse, bin/csegen, bin/libcse.a, bin/libcse.so, bin/libcse_freelb.a
 make test       # build, then run the whole regression suite
 make release    # clean rebuild with -O2
-make install PREFIX=/usr/local DESTDIR=
+make install PREFIX=/usr/local DESTDIR=  # cse/csegen, core libs and include/cse headers
 make clean
 ```
+
+`libcse.a`/`libcse.so` contain only `src/` objects; the FreeLB plugin is archived
+separately as `libcse_freelb.a` and linked into the two executables. `make
+install` installs the core library and its headers under
+`$(PREFIX)/include/cse`; the plugin library and its headers stay build-level.
 
 ## Usage
 
