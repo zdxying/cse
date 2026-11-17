@@ -7,18 +7,16 @@
 #include <vector>
 
 #include "analysis/cost_model.h"
-#include "backend/codegen.h"
-#include "frontend/ast_emit.h"
-#include "frontend/diagnostics.h"
-#include "frontend/lexer.h"
-#include "frontend/parser.h"
-#include "frontend/region_extractor.h"
 #include "config.h"
+#include "driver/optimize.h"
+#include "frontend/diagnostics.h"
+#include "frontend/region_extractor.h"
 #include "lattice_resolve.h"
-#include "lower/ir_builder.h"
-#include "ir/ir_module.h"
-#include "passes/pass_manager.h"
 #include "passes/pipeline.h"
+
+using cse::driver::FunctionCost;
+using cse::driver::OptimizeResult;
+using cse::driver::RegionOutcome;
 
 static void printUsage(const char* prog) {
   std::cerr << "Usage: " << prog << " <input.cpp> [options]\n"
@@ -38,227 +36,6 @@ static void printUsage(const char* prog) {
             << "             region is a legal no-op), 2 if some regions were\n"
             << "             unreadable and passed through, 3 if none were readable,\n"
             << "             4 if an internal invariant was broken or --verify failed.\n";
-}
-
-struct FunctionCost {
-  std::string name;
-  cse::CostResult before;
-  cse::CostResult after;
-};
-
-// The outcome of optimizing one marked region. Every region lands in exactly
-// one bucket, and the driver's exit code is a function of the buckets -- so
-// "the optimizer silently did nothing" can never masquerade as success.
-enum class RegionOutcome {
-  Optimized,           // parsed and regenerated (possibly legally unchanged)
-  SkippedUnsupported,  // marked, but holds nothing this tool can model
-  SkippedUnparseable,  // the frontend rejected the region
-  AbortInternal,       // a non-frontend failure: an internal invariant broke
-};
-
-struct OptResult {
-  std::string code;
-  cse::CostResult costBefore;
-  cse::CostResult costAfter;
-  std::vector<FunctionCost> functionCosts;
-  RegionOutcome outcome = RegionOutcome::Optimized;
-  // Human-readable explanation for the two skip outcomes; empty otherwise.
-  std::string skipReason;
-  // Invariant violations found by --verify (one string per offending pass,
-  // prefixed by the function it happened in). Empty unless --verify is on.
-  std::vector<std::string> violations;
-};
-
-// Optimize a set of struct definitions and functions and append the generated
-// code to `optResult`. Shared by the top level and by namespace bodies.
-static void optimizeFunctionsAndStructs(
-    const std::vector<std::unique_ptr<cse::FunctionDef>>& funcs,
-    const std::vector<std::unique_ptr<cse::StructDef>>& structs,
-    const cse::CSEConfig& config, const std::string& latAlias,
-    const std::string& latName, bool enableRecombine, bool collectCost,
-    bool verbose, bool dumpIR, bool verify, OptResult& optResult) {
-  // Optimize struct methods (each method gets its own IR pipeline). Pure data
-  // structs (no methods) are emitted once via `dataStructs` below.
-  std::vector<cse::OptimizedStruct> optStructs;
-  for (auto& sd : structs) {
-    if (sd->methods.empty()) continue;
-    cse::OptimizedStruct os;
-    os.def = cse::toStructEmitInfo(*sd);
-    for (auto& method : sd->methods) {
-      auto methodMod = std::make_unique<cse::IRModule>();
-      cse::IRBuilder builder(methodMod.get(), config);
-      builder.buildFunction(*method);
-
-      if (collectCost) {
-        // Measure "before" cost IMMEDIATELY after IR build, before ANY passes
-        auto before = cse::analyzeCost(*methodMod, &config);
-        optResult.costBefore += before;
-        optResult.functionCosts.push_back({sd->name + "::" + method->name, before, {}});
-      }
-
-      cse::PipelineBuilder pipeline(config, enableRecombine);
-      pipeline.insert(cse::PipelineStage::AfterUnroll,
-                      cse::freelb::createLatticeResolvePass(latAlias, latName));
-      auto pm = pipeline.build();
-      pm.setCheckEffects(verify);
-      pm.runAll(*methodMod, verbose, dumpIR);
-      for (const auto& v : pm.effectViolations()) {
-        optResult.violations.push_back(sd->name + "::" + method->name + ": " + v);
-      }
-
-      if (collectCost) {
-        auto after = cse::analyzeCost(*methodMod, &config);
-        optResult.costAfter += after;
-        if (!optResult.functionCosts.empty()) {
-          optResult.functionCosts.back().after = after;
-        }
-      }
-      os.methodModules.push_back(std::move(methodMod));
-    }
-    optStructs.push_back(std::move(os));
-  }
-
-  // Collect emit descriptions for pure data structs
-  std::vector<cse::StructEmitInfo> dataStructs;
-  for (auto& sd : structs) {
-    if (sd->methods.empty()) {
-      dataStructs.push_back(cse::toStructEmitInfo(*sd));
-    }
-  }
-
-  // Build IR for each function: AST → DAG-based IR
-  bool emitStructs = true;
-  for (auto& func : funcs) {
-    cse::IRModule module;
-    cse::IRBuilder builder(&module, config);
-    builder.buildFunction(*func);
-
-    if (collectCost) {
-      // Measure "before" cost IMMEDIATELY after IR build, before ANY passes
-      auto before = cse::analyzeCost(module, &config);
-      optResult.costBefore += before;
-      optResult.functionCosts.push_back({func->name, before, {}});
-    }
-
-    cse::PipelineBuilder pipeline(config, enableRecombine);
-    pipeline.insert(cse::PipelineStage::AfterUnroll,
-                    cse::freelb::createLatticeResolvePass(latAlias, latName));
-    auto pm = pipeline.build();
-    pm.setCheckEffects(verify);
-    pm.runAll(module, verbose, dumpIR);
-    for (const auto& v : pm.effectViolations()) {
-      optResult.violations.push_back(func->name + ": " + v);
-    }
-
-    if (collectCost) {
-      auto after = cse::analyzeCost(module, &config);
-      optResult.costAfter += after;
-      if (!optResult.functionCosts.empty()) {
-        optResult.functionCosts.back().after = after;
-      }
-    }
-
-    // Generate code (emit struct defs only before first function)
-    cse::CodeGen codegen;
-    if (emitStructs) {
-      optResult.code += codegen.generate(
-          module, dataStructs, optStructs,
-          cse::toEmitTemplateParams(func->templateParams));
-      emitStructs = false;
-    } else {
-      optResult.code +=
-          codegen.generate(module, {}, {},
-                           cse::toEmitTemplateParams(func->templateParams));
-    }
-  }
-
-  // If no functions, emit the structs on their own. This has to include the
-  // pure data structs (`dataStructs`): they are otherwise only emitted on the
-  // first function iteration below, so a region that marks a data struct and
-  // nothing else used to be dropped from the output entirely -- leaving the
-  // file referencing a type that no longer exists.
-  if (funcs.empty() && (!dataStructs.empty() || !optStructs.empty())) {
-    cse::IRModule emptyModule;
-    cse::CodeGen codegen;
-    optResult.code += codegen.generate(emptyModule, dataStructs, optStructs);
-  }
-}
-
-// Pipeline: source text → Lexer → Parser → IRBuilder → PassManager → CodeGen
-// Each //@cse region is processed independently through this pipeline.
-static OptResult optimizeRegion(const std::string& code,
-                                const cse::CSEConfig& config,
-                                const std::string& latAlias,
-                                const std::string& latName,
-                                bool enableRecombine, bool collectCost,
-                                bool verbose, bool dumpIR, bool verify) {
-  // 2. Lex: tokenize source
-  cse::Lexer lexer(code, config);
-  auto tokens = lexer.tokenize();
-
-  // 3. Parse: tokens → AST (FunctionDef, StructDef)
-  cse::Parser parser(tokens, config);
-  auto result = parser.parseAll();
-
-  // Nothing the tool models was parsed. Either the region is a declaration-only
-  // / empty region, or it holds constructs outside the supported subset.
-  if (result.functions.empty() && result.structDefs.empty() &&
-      result.usingDecls.empty() && result.namespaces.empty()) {
-    OptResult r;
-    r.code = code;
-    r.outcome = RegionOutcome::SkippedUnsupported;
-    if (result.skippedTopLevelTokens > 0) {
-      r.skipReason = "unmodeled top-level construct starting at line " +
-                     std::to_string(result.firstSkippedLine) + " ('" +
-                     result.firstSkippedText + "')";
-    } else {
-      r.skipReason =
-          "no function/struct/using/namespace parsed (unsupported or "
-          "declaration-only region)";
-    }
-    return r;
-  }
-
-  // Something parsed, but the parser also skipped a top-level construct it does
-  // not model. Regenerating the code from `functions`/`structDefs` would drop
-  // that construct, so pass the whole region through unchanged instead.
-  if (result.skippedTopLevelTokens > 0) {
-    OptResult r;
-    r.code = code;
-    r.outcome = RegionOutcome::SkippedUnsupported;
-    r.skipReason = "region also contains an unmodeled top-level construct "
-                   "starting at line " +
-                   std::to_string(result.firstSkippedLine) + " ('" +
-                   result.firstSkippedText + "')";
-    return r;
-  }
-
-  OptResult optResult;
-
-  // Top-level using declarations
-  for (auto& ud : result.usingDecls) {
-    optResult.code += "using " + ud->aliasName + " = " + ud->underlyingType + ";\n";
-  }
-
-  // Namespaces: emit using declarations and optimize the contained
-  // structs/functions, wrapping the result in the namespace.
-  for (auto& ns : result.namespaces) {
-    optResult.code += "namespace " + ns->name + " {\n";
-    for (auto& ud : ns->usingDecls) {
-      optResult.code += "using " + ud->aliasName + " = " + ud->underlyingType + ";\n";
-    }
-    optimizeFunctionsAndStructs(ns->functions, ns->structDefs, config,
-                                latAlias, latName, enableRecombine, collectCost,
-                                verbose, dumpIR, verify, optResult);
-    optResult.code += "}\n";
-  }
-
-  // Top-level structs and functions
-  optimizeFunctionsAndStructs(result.functions, result.structDefs, config,
-                              latAlias, latName, enableRecombine, collectCost,
-                              verbose, dumpIR, verify, optResult);
-
-  return optResult;
 }
 
 int main(int argc, char* argv[]) {
@@ -349,6 +126,20 @@ int main(int argc, char* argv[]) {
     config.allowFpReassoc = true;
   }
 
+  cse::driver::OptimizeOptions options;
+  options.config = config;
+  options.enableRecombine = enableRecombine;
+  options.collectCost = collectCost;
+  options.verbose = verbose;
+  options.dumpIR = dumpIR;
+  options.verify = verify;
+  options.stagePasses.push_back(
+      {cse::PipelineStage::AfterUnroll,
+       [latCfg]() -> std::unique_ptr<cse::Pass> {
+         return cse::freelb::createLatticeResolvePass(latCfg.alias,
+                                                      latCfg.name);
+       }});
+
   if (inputFile.empty()) {
     std::cerr << "Error: no input file specified\n";
     printUsage(argv[0]);
@@ -429,9 +220,7 @@ int main(int argc, char* argv[]) {
     // the output file is only created at the end, that cost the user *every*
     // region in the file, including the ones already optimized successfully.
     try {
-      auto opt = optimizeRegion(region.code, config, latCfg.alias, latCfg.name,
-                                enableRecombine, collectCost, verbose, dumpIR,
-                                verify);
+      auto opt = cse::driver::optimizeRegion(region.code, options);
       output += opt.code;
 
       // Every region lands in exactly one bucket, and a non-optimized region is

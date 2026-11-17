@@ -106,6 +106,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   `verify_cost`（成本口径本身：按引用次数计费而非唯一节点，在两者结果不同的形状上钉住）、
   `verify_pipeline_order`（默认管线的 stage 顺序契约：精确比对 pass 名，
   覆盖具名 stage 注入与 `allowFpReassoc` 对 `Reassociate`/`ExprRecombine` 的门控）、
+  `verify_driver`（核心 region 驱动：不依赖插件即可完成 parse → pipeline → emit、
+  stage 工厂按 module 调用、成本条目与函数对应、unsupported 透传、解析错误带
+  诊断 code、重复运行逐字节一致）、
   `verify_licm`（不变量提升的安全门：深纯 + 无副作用 + 可投机 + 不读循环内写/声明名；
   直接驱动 `LICMPass`，并检查幂等、效果保持与 `crossesStatements` 声明）。
 - **词法**：`verify_lexer`（token 普查；另以 `static_assert` 钉住 `Lexer`/`Parser` 不得由临时量构造——

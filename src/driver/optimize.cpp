@@ -1,0 +1,181 @@
+#include "optimize.h"
+
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../backend/codegen.h"
+#include "../frontend/ast_emit.h"
+#include "../frontend/lexer.h"
+#include "../frontend/parser.h"
+#include "../ir/ir_module.h"
+#include "../lower/ir_builder.h"
+
+namespace cse::driver {
+namespace {
+
+// Build, run and cost one module. Both source functions and struct methods go
+// through here, so the pipeline shape, the effect check and the before/after
+// accounting cannot drift between them.
+void runPipeline(IRModule& module, const std::string& name,
+                 const OptimizeOptions& options, OptimizeResult& result) {
+  if (options.collectCost) {
+    const CostResult before = analyzeCost(module, &options.config);
+    result.costBefore += before;
+    result.functionCosts.push_back({name, before, {}});
+  }
+
+  PipelineBuilder pipeline(options.config, options.enableRecombine);
+  for (const auto& stagePass : options.stagePasses) {
+    pipeline.insert(stagePass.stage, stagePass.make());
+  }
+  auto pm = pipeline.build();
+  pm.setCheckEffects(options.verify);
+  pm.runAll(module, options.verbose, options.dumpIR);
+  for (const auto& violation : pm.effectViolations()) {
+    result.violations.push_back(name + ": " + violation);
+  }
+
+  if (options.collectCost) {
+    const CostResult after = analyzeCost(module, &options.config);
+    result.costAfter += after;
+    result.functionCosts.back().after = after;
+  }
+}
+
+void optimizeFunctionsAndStructs(
+    const std::vector<std::unique_ptr<FunctionDef>>& funcs,
+    const std::vector<std::unique_ptr<StructDef>>& structs,
+    const OptimizeOptions& options, OptimizeResult& result) {
+  // Optimize struct methods (each method gets its own IR pipeline). Pure data
+  // structs (no methods) are emitted once via `dataStructs` below.
+  std::vector<OptimizedStruct> optStructs;
+  for (auto& sd : structs) {
+    if (sd->methods.empty()) continue;
+    OptimizedStruct os;
+    os.def = toStructEmitInfo(*sd);
+    for (auto& method : sd->methods) {
+      auto methodMod = std::make_unique<IRModule>();
+      IRBuilder builder(methodMod.get(), options.config);
+      builder.buildFunction(*method);
+      runPipeline(*methodMod, sd->name + "::" + method->name, options, result);
+      os.methodModules.push_back(std::move(methodMod));
+    }
+    optStructs.push_back(std::move(os));
+  }
+
+  // Collect emit descriptions for pure data structs
+  std::vector<StructEmitInfo> dataStructs;
+  for (auto& sd : structs) {
+    if (sd->methods.empty()) {
+      dataStructs.push_back(toStructEmitInfo(*sd));
+    }
+  }
+
+  // Build IR for each function: AST → DAG-based IR
+  bool emitStructs = true;
+  for (auto& func : funcs) {
+    IRModule module;
+    IRBuilder builder(&module, options.config);
+    builder.buildFunction(*func);
+    runPipeline(module, func->name, options, result);
+
+    // Generate code (emit struct defs only before first function)
+    CodeGen codegen;
+    if (emitStructs) {
+      result.code += codegen.generate(
+          module, dataStructs, optStructs,
+          toEmitTemplateParams(func->templateParams));
+      emitStructs = false;
+    } else {
+      result.code +=
+          codegen.generate(module, {}, {},
+                           toEmitTemplateParams(func->templateParams));
+    }
+  }
+
+  // If no functions, emit the structs on their own. This has to include the
+  // pure data structs (`dataStructs`): they are otherwise only emitted on the
+  // first function iteration above, so a region that marks a data struct and
+  // nothing else used to be dropped from the output entirely -- leaving the
+  // file referencing a type that no longer exists.
+  if (funcs.empty() && (!dataStructs.empty() || !optStructs.empty())) {
+    IRModule emptyModule;
+    CodeGen codegen;
+    result.code += codegen.generate(emptyModule, dataStructs, optStructs);
+  }
+}
+
+}  // namespace
+
+OptimizeResult optimizeRegion(const std::string& code,
+                              const OptimizeOptions& options) {
+  OptimizeResult result;
+
+  // 1. Lex: tokenize source
+  Lexer lexer(code, options.config);
+  auto tokens = lexer.tokenize();
+
+  // 2. Parse: tokens → AST (FunctionDef, StructDef)
+  Parser parser(tokens, options.config);
+  auto parsed = parser.parseAll();
+
+  // Nothing the tool models was parsed. Either the region is a declaration-only
+  // / empty region, or it holds constructs outside the supported subset.
+  if (parsed.functions.empty() && parsed.structDefs.empty() &&
+      parsed.usingDecls.empty() && parsed.namespaces.empty()) {
+    result.code = code;
+    result.outcome = RegionOutcome::SkippedUnsupported;
+    if (parsed.skippedTopLevelTokens > 0) {
+      result.skipReason =
+          "unmodeled top-level construct starting at line " +
+          std::to_string(parsed.firstSkippedLine) + " ('" +
+          parsed.firstSkippedText + "')";
+    } else {
+      result.skipReason =
+          "no function/struct/using/namespace parsed (unsupported or "
+          "declaration-only region)";
+    }
+    return result;
+  }
+
+  // Something parsed, but the parser also skipped a top-level construct it does
+  // not model. Regenerating the code from `functions`/`structDefs` would drop
+  // that construct, so pass the whole region through unchanged instead.
+  if (parsed.skippedTopLevelTokens > 0) {
+    result.code = code;
+    result.outcome = RegionOutcome::SkippedUnsupported;
+    result.skipReason =
+        "region also contains an unmodeled top-level construct starting at "
+        "line " +
+        std::to_string(parsed.firstSkippedLine) + " ('" +
+        parsed.firstSkippedText + "')";
+    return result;
+  }
+
+  // Top-level using declarations
+  for (auto& ud : parsed.usingDecls) {
+    result.code += "using " + ud->aliasName + " = " + ud->underlyingType + ";\n";
+  }
+
+  // Namespaces: emit using declarations and optimize the contained
+  // structs/functions, wrapping the result in the namespace.
+  for (auto& ns : parsed.namespaces) {
+    result.code += "namespace " + ns->name + " {\n";
+    for (auto& ud : ns->usingDecls) {
+      result.code +=
+          "using " + ud->aliasName + " = " + ud->underlyingType + ";\n";
+    }
+    optimizeFunctionsAndStructs(ns->functions, ns->structDefs, options, result);
+    result.code += "}\n";
+  }
+
+  // Top-level structs and functions
+  optimizeFunctionsAndStructs(parsed.functions, parsed.structDefs, options,
+                              result);
+
+  return result;
+}
+
+}  // namespace cse::driver

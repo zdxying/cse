@@ -24,6 +24,8 @@ latset 解析、计数器传播与 `.ur.h` 生成位于 `plugins/freelb/`。`src
 - **Backend**：`CodeGen` 把 IR 打印回 C++；结构体/模板参数经中性发射模型
   （`model/emit_model.h`）传入，后端不依赖前端 AST。括号、token 边界与 `for`
   初始化子句由 IR 与发射器保证。
+- **Driver**：`src/driver/` 把这四段编排起来，是核心库对外的入口；
+  `bin/cse` 只做参数解析、profile 选择与文件读写，不再拥有编排逻辑。
 
 每个区域独立处理：一个区域读不了不影响其余，解析失败的区域原样透传。
 
@@ -72,6 +74,8 @@ src/
 │   └── cleanup.h/cpp     # 末段清扫
 ├── backend/
 │   └── codegen.h/cpp     # 代码生成（消费发射模型，不依赖 AST）
+├── driver/
+│   └── optimize.h/cpp    # 核心 region 驱动（Lexer → IR → Pipeline → CodeGen）
 └── analysis/
     ├── cost_model.h/cpp  # FLOP 成本分析
     ├── effects.h/cpp     # 可观察效果签名（效果保持 oracle 与 --verify 用）
@@ -103,6 +107,7 @@ lower/                         -> config, model, frontend, ir, lower
 analysis/                      -> config, model, ir, analysis
 passes/                        -> config, model, ir, analysis, passes
 backend/                       -> config, model, ir, backend
+driver/                        -> config, model, frontend, ir, lower, analysis, passes, backend
 plugins/                       -> 任意核心层
 ```
 
@@ -127,7 +132,8 @@ plugins/                       -> 任意核心层
 
 安装头文件暴露核心流水线的接口：`CSEConfig`、`IRBuilder`、`IRModule`、`Pass`、
 `PassManager` / `PipelineBuilder`、`CodeGen`、`Lexer` / `Parser` /
-`RegionExtractor`，以及 `analysis/` 与 `ir/` 的查询（纯度、效果、位置/别名、成本）。
+`RegionExtractor`，`driver::optimizeRegion`（region 级的 parse → pipeline → emit），
+以及 `analysis/` 与 `ir/` 的查询（纯度、效果、位置/别名、成本）。
 这些都是 C++ 源码级接口；当前没有 ABI 版本或 symbol visibility 承诺
 （`libcse.so` 默认导出）。`PassManager::createDefault` 保留为兼容入口，新扩展应使用
 `PipelineBuilder` 的具名阶段。

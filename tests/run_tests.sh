@@ -987,6 +987,15 @@ echo "=== pipeline order contract ==="
 "$WORK/v_pipeline_order" | grep -q "ALL PIPELINE-ORDER CHECKS PASSED"
 echo "ok    pipeline order"
 
+# The region driver is the core's embeddable entry point. Pin that it runs
+# without a plugin pass, honours stage injection, and keeps the outcome contract
+# for unsupported and unparseable regions.
+echo "=== driver contract ==="
+"$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
+  "$VERIFY/verify_driver.cpp" "$ROOT/bin/libcse.a" -o "$WORK/v_driver"
+"$WORK/v_driver" | grep -q "ALL DRIVER CHECKS PASSED"
+echo "ok    region driver"
+
 # LICM is in the default pipeline; its safety gates (speculation, loop writes,
 # body-local scope) and its idempotence/effect declarations are pinned directly.
 echo "=== LICM safety ==="
