@@ -29,8 +29,9 @@ double compute(double a, double b, double c, double d, double e) {
   optimization on loop bodies.
 - **Safety is opt-in.** `CSEConfig` defaults are conservative — no commutativity,
   no reassociation, no aliasing assumptions, unknown calls treated as impure.
-  The `cse` CLI starts from the FreeLB profile (algebraic rules enabled) and
-  takes `-s` for the conservative one.
+  The `cse` CLI starts from the FreeLB profile (algebraic rules enabled), takes
+  `-s` for the FreeLB conservative profile, and `--generic` for plain C++ with
+  no FreeLB hooks at all.
 - **Project hooks instead of built-in semantics.** The core `src/` tree contains
   no FreeLB knowledge; everything lattice-specific lives behind `CSEConfig`
   hooks in `plugins/freelb/`.
@@ -95,11 +96,12 @@ is always `<input>.cse` next to the source.
 | `-c`, `--cost` | print FLOP / vector-op / mem-op / node / statement counts (plus coverage) before and after |
 | `--json` | emit that cost report as JSON (use with `-c`) |
 | `-r`, `--recombine` | enable factor extraction (`a*x + a*y → a*(x+y)`) |
-| `-s`, `--safe` | conservative semantics for arbitrary C++ |
+| `-s`, `--safe` | FreeLB profile: conservative semantics (no unsafe algebraic rules) |
+| `--generic` | generic C++ profile: plain `CSEConfig`, no FreeLB token filter, vector hooks or lattice pass |
 | `-v`, `--verbose` | print each pass to stderr |
 | `--dump-ir` | print the IR before and after each pass (to stdout) |
 | `--verify` | check pass invariants (effect preservation); exit 4 on violation |
-| `--lattice NAME` | lattice set used to resolve `LatSet::{q,d,cs2,...}` and for the cost model (D2Q5, D2Q9, D3Q7, D3Q15, D3Q19, D3Q27) |
+| `--lattice NAME` | FreeLB profile only: lattice set used to resolve `LatSet::{q,d,cs2,...}` and for the cost model (D2Q5, D2Q9, D3Q7, D3Q15, D3Q19, D3Q27) |
 | `-h`, `--help` | usage |
 
 ### Generate FreeLB `.ur.h` specializations

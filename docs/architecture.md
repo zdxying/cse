@@ -75,7 +75,8 @@ src/
 ├── backend/
 │   └── codegen.h/cpp     # 代码生成（消费发射模型，不依赖 AST）
 ├── driver/
-│   └── optimize.h/cpp    # 核心 region 驱动（Lexer → IR → Pipeline → CodeGen）
+│   ├── optimize.h/cpp    # 核心 region 驱动（Lexer → IR → Pipeline → CodeGen）
+│   └── file.h/cpp        # 文件级驱动（区域提取、拼装、诊断、退出码）
 └── analysis/
     ├── cost_model.h/cpp  # FLOP 成本分析
     ├── effects.h/cpp     # 可观察效果签名（效果保持 oracle 与 --verify 用）
@@ -132,8 +133,9 @@ plugins/                       -> 任意核心层
 
 安装头文件暴露核心流水线的接口：`CSEConfig`、`IRBuilder`、`IRModule`、`Pass`、
 `PassManager` / `PipelineBuilder`、`CodeGen`、`Lexer` / `Parser` /
-`RegionExtractor`，`driver::optimizeRegion`（region 级的 parse → pipeline → emit），
-以及 `analysis/` 与 `ir/` 的查询（纯度、效果、位置/别名、成本）。
+`RegionExtractor`，`driver::optimizeRegion`（region 级的 parse → pipeline → emit）
+与 `driver::optimizeFile`（区域提取、拼装、诊断与退出码），以及 `analysis/` 与
+`ir/` 的查询（纯度、效果、位置/别名、成本）。
 这些都是 C++ 源码级接口；当前没有 ABI 版本或 symbol visibility 承诺
 （`libcse.so` 默认导出）。`PassManager::createDefault` 保留为兼容入口，新扩展应使用
 `PipelineBuilder` 的具名阶段。
@@ -162,8 +164,10 @@ cse::CSEConfig config = cse::freelb::createFreeLBConfig();
 
 ### CLI 与结果契约
 
-- 默认使用 FreeLB 配置。`-s/--safe` 切换到保守语义：保留 token 过滤，关闭全部
-  数值假设/授权档，同时关闭 `simplifyBraceInit` 与纯函数注册。
+- 默认使用 FreeLB 配置。`-s/--safe` 切换到 FreeLB 的保守档：保留 token 过滤，
+  关闭全部数值假设/授权档，同时关闭 `simplifyBraceInit` 与纯函数注册。
+- `--generic` 使用纯 `CSEConfig`：不启用 FreeLB token 过滤、向量钩子或 lattice
+  pass，且与 `--lattice` 互斥；该档下 `-s` 是 no-op（默认值本就保守）。
 - `-r/--recombine` 请求 `ExprRecombine`，并单独授予它所需的
   `allowFpReassoc`；`-s -r` 仍会做因子提取，其它假设档保持关闭。
 - 每个 `//@cse` 区域独立走完整流水线。解析失败的区域**原样输出**，诊断按
@@ -171,6 +175,8 @@ cse::CSEConfig config = cse::freelb::createFreeLBConfig();
 - 退出码：`0` = 所有标记区域都可读（不可支持但合法的区域是 no-op，不影响退出码），
   `2` = 部分区域读不了、原样透传，`3` = 全部区域都读不了，`4` = 内部不变量被破坏或
   `--verify` 失败。
+- 区域提取、逐区域优化、跳过诊断与退出码映射统一由 `driver/optimizeFile`
+  （`src/driver/file.cpp`）负责；CLI 只做参数解析、profile 选择与文件读写。
 - 找到标记区域后，输出文件在最后统一写出：正常返回（0/2/3/4）就一定有输出文件。
   这把「出错」与「崩溃」区分开。
 - `--verify` 让 `PassManager` 在每个 pass 前后比较可观察效果；违反效果保持时退出 4。

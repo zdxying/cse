@@ -2,15 +2,13 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <sstream>
 #include <string>
 #include <vector>
 
 #include "analysis/cost_model.h"
 #include "config.h"
+#include "driver/file.h"
 #include "driver/optimize.h"
-#include "frontend/diagnostics.h"
-#include "frontend/region_extractor.h"
 #include "lattice_resolve.h"
 #include "passes/pipeline.h"
 
@@ -23,13 +21,14 @@ static void printUsage(const char* prog) {
             << "Options:\n"
             << "  -r, --recombine    Enable expression recombination\n"
             << "  -c, --cost         Analyze and report FLOP cost comparison\n"
-            << "  -s, --safe         Conservative mode (no unsafe algebraic rules)\n"
+            << "  -s, --safe         FreeLB profile: conservative semantics (no unsafe rules)\n"
+            << "  --generic          Generic C++ profile: plain CSEConfig, no FreeLB hooks\n"
             << "  -v, --verbose      Print each pass as it runs (to stderr)\n"
             << "  --dump-ir          Print the IR before and after each pass (to stdout)\n"
             << "  --verify           Check pass invariants (effect preservation); exit 4 on violation\n"
             << "  --json             Output in JSON format (use with -c)\n"
-            << "  --lattice NAME     Lattice set for LatSet::* resolution and the cost model\n"
-            << "                     (D2Q5, D2Q9, D3Q7, D3Q15, D3Q19, D3Q27)\n"
+            << "  --lattice NAME     FreeLB profile only: lattice set for LatSet::* resolution\n"
+            << "                     and the cost model (D2Q5, D2Q9, D3Q7, D3Q15, D3Q19, D3Q27)\n"
             << "  -h, --help         Show this help\n"
             << "\n"
             << "Exit status: 0 if every marked region was readable (an unsupported\n"
@@ -50,6 +49,7 @@ int main(int argc, char* argv[]) {
   bool collectCost = false;
   bool outputJson = false;
   bool safeMode = false;
+  bool genericMode = false;
   bool verbose = false;
   bool dumpIR = false;
   bool verify = false;
@@ -65,6 +65,8 @@ int main(int argc, char* argv[]) {
       collectCost = true;
     } else if (arg == "-s" || arg == "--safe") {
       safeMode = true;
+    } else if (arg == "--generic") {
+      genericMode = true;
     } else if (arg == "-v" || arg == "--verbose") {
       verbose = true;
     } else if (arg == "--dump-ir") {
@@ -89,11 +91,24 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  // Default configuration is FreeLB-flavored (aggressive algebraic rules). The
-  // generic/safe mode disables assumptions that are unsafe for arbitrary C++.
-  cse::freelb::LatticeConfig latCfg = cse::freelb::createLatticeConfig(latticeName);
-  cse::CSEConfig config = cse::freelb::createFreeLBConfig(latCfg);
-  if (safeMode) {
+  if (genericMode && !latticeName.empty()) {
+    std::cerr << "Error: --lattice requires the FreeLB profile (omit --generic)\n";
+    return 1;
+  }
+
+  // The default profile is FreeLB-flavored (aggressive algebraic rules, its
+  // token filter and vector hooks). --generic starts from plain CSEConfig, so
+  // arbitrary C++ gets no project semantics; -s is the FreeLB profile's
+  // conservative mode and is redundant (a no-op) under --generic.
+  cse::freelb::LatticeConfig latCfg;
+  cse::CSEConfig config;
+  if (genericMode) {
+    config = cse::CSEConfig{};
+  } else {
+    latCfg = cse::freelb::createLatticeConfig(latticeName);
+    config = cse::freelb::createFreeLBConfig(latCfg);
+  }
+  if (safeMode && !genericMode) {
     cse::freelb::LatticeConfig safeLat = latCfg;
     cse::CSEConfig safe = cse::freelb::createFreeLBConfig(safeLat);
     safe.tokenFilter = config.tokenFilter;  // keep parsing behavior
@@ -133,12 +148,14 @@ int main(int argc, char* argv[]) {
   options.verbose = verbose;
   options.dumpIR = dumpIR;
   options.verify = verify;
-  options.stagePasses.push_back(
-      {cse::PipelineStage::AfterUnroll,
-       [latCfg]() -> std::unique_ptr<cse::Pass> {
-         return cse::freelb::createLatticeResolvePass(latCfg.alias,
-                                                      latCfg.name);
-       }});
+  if (!genericMode) {
+    options.stagePasses.push_back(
+        {cse::PipelineStage::AfterUnroll,
+         [latCfg]() -> std::unique_ptr<cse::Pass> {
+           return cse::freelb::createLatticeResolvePass(latCfg.alias,
+                                                        latCfg.name);
+         }});
+  }
 
   if (inputFile.empty()) {
     std::cerr << "Error: no input file specified\n";
@@ -156,139 +173,13 @@ int main(int argc, char* argv[]) {
     (std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
   ifs.close();
 
-  // Find CSE regions. Marker recognition lives entirely in the extractor now
-  // (it is the one place that knows what a marker line is); the driver no
-  // longer rewrites the source to normalize `// @cse` -- that pass searched for
-  // the first `//` on each line, so it truncated trailing text and corrupted
-  // string literals that happened to contain the marker spelling.
-  auto regions = cse::RegionExtractor().extract(source);
-  if (regions.empty()) {
-    std::cerr << "No //@cse markers found in " << inputFile << "\n";
-    return 1;
-  }
-
-  // Process each region and build output
-  std::string output;
-  size_t lastEnd = 0;
-  std::istringstream iss(source);
-  std::string line;
-  std::vector<std::string> allLines;
-  while (std::getline(iss, line)) {
-    allLines.push_back(line);
-  }
-
-  cse::CostResult totalBefore, totalAfter;
-  size_t optimizedRegions = 0;    // parsed and regenerated
-  size_t unparseableRegions = 0;  // frontend rejected the region
-  size_t unsupportedRegions = 0;  // marked but held nothing optimizable
-  size_t internalRegions = 0;     // a non-frontend failure (internal bug)
-  std::vector<FunctionCost> allFunctionCosts;
-  // Invariant violations found by --verify, across all regions. Non-empty means
-  // a pass broke a promised invariant (see PassManager::effectViolations).
-  std::vector<std::string> allViolations;
-
-  for (const auto& region : regions) {
-    // Copy lines before this region
-    for (size_t i = lastEnd; i < region.startLine - 1 && i < allLines.size(); i++) {
-      output += allLines[i] + "\n";
-    }
-
-    // Copy the //@cse marker line
-    if (region.startLine - 1 < allLines.size()) {
-      output += allLines[region.startLine - 1] + "\n";
-    }
-
-    // A preprocessor directive inside the region is invisible to the frontend:
-    // the lexer drops the whole line, so the guard never reaches the parser and
-    // the code it protects is compiled as if it were live. Regenerating from the
-    // AST then deletes the directive *and* resurrects whatever it guarded --
-    // `#if 0` code silently becomes the function body. There is nothing to
-    // regenerate a directive from, so the region is passed through verbatim.
-    if (region.hasDirectives) {
-      output += region.code;
-      std::cerr << inputFile << ":" << region.startLine
-                << ": region skipped [CSE-REGION-UNSUPPORTED]: preprocessor "
-                   "directive in region (not modelled by the frontend)\n";
-      unsupportedRegions++;
-      lastEnd = region.endLine;
-      continue;
-    }
-
-    // Optimize and output the region. A region the frontend cannot read is
-    // reported and passed through unchanged while the rest of the file is still
-    // optimized: the first parse error used to reach std::terminate, and since
-    // the output file is only created at the end, that cost the user *every*
-    // region in the file, including the ones already optimized successfully.
-    try {
-      auto opt = cse::driver::optimizeRegion(region.code, options);
-      output += opt.code;
-
-      // Every region lands in exactly one bucket, and a non-optimized region is
-      // named here -- "the optimizer silently did nothing" cannot masquerade as
-      // an optimized file.
-      switch (opt.outcome) {
-        case RegionOutcome::Optimized:
-          optimizedRegions++;
-          break;
-        case RegionOutcome::SkippedUnsupported:
-          std::cerr << inputFile << ":" << region.startLine
-                    << ": region skipped [CSE-REGION-UNSUPPORTED]: "
-                    << opt.skipReason << "\n";
-          unsupportedRegions++;
-          break;
-        case RegionOutcome::SkippedUnparseable:
-          // Not returned: an unparseable region throws a CSEError, handled
-          // below. Listed so the switch stays exhaustive over the contract.
-          std::cerr << inputFile << ":" << region.startLine
-                    << ": region skipped [CSE-REGION-UNPARSEABLE]\n";
-          unparseableRegions++;
-          break;
-        case RegionOutcome::AbortInternal:
-          std::cerr << inputFile << ":" << region.startLine
-                    << ": region aborted [CSE-INTERNAL]\n";
-          internalRegions++;
-          break;
-      }
-
-      allViolations.insert(allViolations.end(), opt.violations.begin(),
-                           opt.violations.end());
-
-      if (collectCost) {
-        totalBefore += opt.costBefore;
-        totalAfter += opt.costAfter;
-        allFunctionCosts.insert(allFunctionCosts.end(),
-                                opt.functionCosts.begin(),
-                                opt.functionCosts.end());
-      }
-    } catch (const cse::CSEError& e) {
-      // The diagnostic's line is relative to the region text; report the line in
-      // the file the user handed us (the region body starts one line after its
-      // //@cse marker, which is region.startLine).
-      const cse::Diagnostic& d = e.diagnostic();
-      std::cerr << inputFile << ":" << (region.startLine + d.line) << ":" << d.col
-                << ": ";
-      if (!d.code.empty()) std::cerr << "[" << d.code << "] ";
-      std::cerr << d.phase << " error: " << d.message
-                << " -- region passed through unchanged\n";
-      output += region.code;
-      unparseableRegions++;
-    } catch (const std::exception& e) {
-      // A failure that is not a frontend rejection is a bug in this tool, not a
-      // property of the input. Report it as such; the exit code makes it
-      // distinguishable from a merely unreadable region.
-      std::cerr << inputFile << ":" << region.startLine
-                << ": region aborted [CSE-INTERNAL]: " << e.what() << "\n";
-      output += region.code;
-      internalRegions++;
-    }
-
-    lastEnd = region.endLine;
-  }
-
-  // Copy remaining lines
-  for (size_t i = lastEnd; i < allLines.size(); i++) {
-    output += allLines[i] + "\n";
-  }
+  // Marker recognition, region assembly and the exit-code contract live in the
+  // core file driver. The CLI owns only the file name and the presentation.
+  cse::driver::FileOptions fileOptions;
+  fileOptions.optimize = options;
+  fileOptions.inputPath = inputFile;
+  auto file = cse::driver::optimizeFile(source, fileOptions);
+  if (!file.hasOutput) return file.exitCode;
 
   // Write output file
   std::string outputFile = inputFile + ".cse";
@@ -297,7 +188,7 @@ int main(int argc, char* argv[]) {
     std::cerr << "Error: cannot write to " << outputFile << "\n";
     return 1;
   }
-  ofs << output;
+  ofs << file.output;
   ofs.close();
 
   std::cout << "Optimized output written to " << outputFile << "\n";
@@ -305,16 +196,16 @@ int main(int argc, char* argv[]) {
   // Coverage summary: every marked region must land in exactly one bucket. A
   // skipped region is visible here and (for the unsupported case) named above,
   // instead of vanishing into an exit-0 "success".
-  std::cerr << "cse: coverage: " << regions.size() << " regions ("
-            << optimizedRegions << " optimized, " << unparseableRegions
-            << " skipped-unreadable, " << unsupportedRegions
-            << " skipped-unsupported, " << internalRegions
+  std::cerr << "cse: coverage: " << file.regions << " regions ("
+            << file.optimizedRegions << " optimized, " << file.unparseableRegions
+            << " skipped-unreadable, " << file.unsupportedRegions
+            << " skipped-unsupported, " << file.internalRegions
             << " aborted-internal)\n";
 
   // Cost analysis output
   if (collectCost) {
-    long long saved = totalBefore.savedFlops(totalAfter);
-    double pct = totalBefore.savedPercent(totalAfter);
+    long long saved = file.totalBefore.savedFlops(file.totalAfter);
+    double pct = file.totalBefore.savedPercent(file.totalAfter);
 
     auto jsonSide = [](const char* tag, const cse::CostResult& r) {
       std::cout << "  \"" << tag << "\": {\"flops\":" << r.flops
@@ -328,18 +219,19 @@ int main(int argc, char* argv[]) {
 
     if (outputJson) {
       std::cout << "{\n";
-      jsonSide("before", totalBefore);
-      jsonSide("after", totalAfter);
+      jsonSide("before", file.totalBefore);
+      jsonSide("after", file.totalAfter);
       std::cout << "  \"saved\": {\"flops\":" << saved
                 << ",\"percent\":" << std::round(pct * 10.0) / 10.0 << "},\n";
       std::cout << "  \"skipped\": "
-                << (unparseableRegions + unsupportedRegions + internalRegions)
+                << (file.unparseableRegions + file.unsupportedRegions +
+                    file.internalRegions)
                 << "\n";
       std::cout << "}\n";
     } else {
       std::cout << "\n=== FLOP Cost Analysis ===\n";
 
-      if (!allFunctionCosts.empty()) {
+      if (!file.functionCosts.empty()) {
         std::cout << "\nPer-function breakdown:\n";
         std::cout << "  " << std::left << std::setw(35) << "Function"
                   << std::right << std::setw(10) << "Before"
@@ -348,7 +240,7 @@ int main(int argc, char* argv[]) {
                   << std::setw(8) << "%" << "\n";
         std::cout << "  " << std::string(73, '-') << "\n";
 
-        for (const auto& fc : allFunctionCosts) {
+        for (const auto& fc : file.functionCosts) {
           long long fsaved = fc.before.savedFlops(fc.after);
           double fpct = fc.before.savedPercent(fc.after);
           std::cout << "  " << std::left << std::setw(35) << fc.name
@@ -377,11 +269,11 @@ int main(int argc, char* argv[]) {
         std::cout << "  Saved:   " << s << " flops ("
                   << std::round(p * 10.0) / 10.0 << "%)\n";
       };
-      printCost("Total", totalBefore, totalAfter);
+      printCost("Total", file.totalBefore, file.totalAfter);
 
-      long long covLoops = totalBefore.unknownLoops + totalAfter.unknownLoops;
+      long long covLoops = file.totalBefore.unknownLoops + file.totalAfter.unknownLoops;
       long long covCalls =
-          totalBefore.unmodeledCalls + totalAfter.unmodeledCalls;
+          file.totalBefore.unmodeledCalls + file.totalAfter.unmodeledCalls;
       if (covLoops || covCalls) {
         std::cout << "  Coverage: " << covLoops << " unresolved loops, "
                   << covCalls << " unmodeled calls (flops is a lower bound)\n";
@@ -389,21 +281,10 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  // Exit-code contract (kept compatible with the pre-B4 codes; 4 is new):
-  //   0  every marked region was readable (an unsupported region is a legal
-  //      no-op -- a declaration-only region is reported on stderr but does not
-  //      change the code, so existing callers are unaffected)
-  //   2  some region was unreadable and passed through
-  //   3  every region was unreadable
-  //   4  an internal invariant was broken (a non-frontend failure, or a --verify
-  //      violation)
-  // 4 dominates: a bug in this tool must never look like a clean run.
-  if (!allViolations.empty()) {
-    std::cerr << "cse: --verify found " << allViolations.size()
+  if (!file.violations.empty()) {
+    std::cerr << "cse: --verify found " << file.violations.size()
               << " invariant violation(s):\n";
-    for (const auto& v : allViolations) std::cerr << v;
+    for (const auto& v : file.violations) std::cerr << v;
   }
-  if (internalRegions > 0 || !allViolations.empty()) return 4;
-  if (unparseableRegions == 0) return 0;
-  return unparseableRegions == regions.size() ? 3 : 2;
+  return file.exitCode;
 }

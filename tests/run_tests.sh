@@ -996,6 +996,36 @@ echo "=== driver contract ==="
 "$WORK/v_driver" | grep -q "ALL DRIVER CHECKS PASSED"
 echo "ok    region driver"
 
+# --generic starts from plain CSEConfig: no FreeLB token filter, no vector
+# hooks, no lattice pass. The discriminator is an identity the FreeLB profile
+# licenses and arbitrary C++ must not: `0.0 * x` stays a product.
+echo "=== generic profile ==="
+cat > "$WORK/generic.cpp" <<'EOF'
+//@cse
+double f(double x) {
+  double t = 0.0 * x;
+  return t;
+}
+EOF
+cp "$WORK/generic.cpp" "$WORK/generic_safe.cpp"
+cp "$WORK/generic.cpp" "$WORK/generic_freelb.cpp"
+"$ROOT/bin/cse" --generic "$WORK/generic.cpp" >/dev/null 2>&1
+grep -q '0.0 \* x' "$WORK/generic.cpp.cse" \
+  || { echo "FAIL  --generic folded an unsafe floating-point identity" >&2; exit 1; }
+"$ROOT/bin/cse" --generic -s "$WORK/generic_safe.cpp" >/dev/null 2>&1
+cmp -s "$WORK/generic.cpp.cse" "$WORK/generic_safe.cpp.cse" \
+  || { echo "FAIL  -s changed the generic profile" >&2; exit 1; }
+"$ROOT/bin/cse" "$WORK/generic_freelb.cpp" >/dev/null 2>&1
+grep -q 'return 0.0;' "$WORK/generic_freelb.cpp.cse" \
+  || { echo "FAIL  the FreeLB profile stopped folding 0.0 * x" >&2; exit 1; }
+if "$ROOT/bin/cse" --generic --lattice D3Q19 "$WORK/generic.cpp" >/dev/null 2>&1; then
+  echo "FAIL  --generic accepted --lattice" >&2
+  exit 1
+fi
+"$ROOT/bin/cse" --generic --verify "$WORK/generic.cpp" >/dev/null 2>&1 \
+  || { echo "FAIL  --generic --verify failed" >&2; exit 1; }
+echo "ok    generic profile: unsafe identities off, FreeLB hooks absent"
+
 # LICM is in the default pipeline; its safety gates (speculation, loop writes,
 # body-local scope) and its idempotence/effect declarations are pinned directly.
 echo "=== LICM safety ==="

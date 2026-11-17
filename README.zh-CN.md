@@ -25,7 +25,8 @@ double compute(double a, double b, double c, double d, double e) {
   跨语句优化的前提。
 - **安全默认、按需放开**：`CSEConfig` 默认保守——不假设交换律、不做重结合、
   不假设无别名、未知调用一律视为有副作用；`cse` 命令行以 FreeLB 配置（代数规则
-  开启）启动，加 `-s` 即切回保守语义。
+  开启）启动，加 `-s` 切到 FreeLB 的保守档，加 `--generic` 则使用完全不含 FreeLB
+  钩子的通用 C++ 配置。
 - **项目逻辑走钩子，不进核心**：`src/` 不含任何 FreeLB 知识，格子相关的全部行为
   通过 `CSEConfig` 钩子注入到 `plugins/freelb/`。
 - **可度量的输出**：`-c` 报告优化前后的 FLOP 数，`--json` 以机器可读格式输出，
@@ -83,11 +84,12 @@ make clean
 | `-c`, `--cost` | 打印优化前后的 FLOP / 向量操作 / 访存 / 节点 / 语句计数（含覆盖率） |
 | `--json` | 以 JSON 输出代价报告（配合 `-c`） |
 | `-r`, `--recombine` | 启用提取公因子（`a*x + a*y → a*(x+y)`） |
-| `-s`, `--safe` | 面向任意 C++ 的保守语义 |
+| `-s`, `--safe` | FreeLB 配置的保守档（关闭不安全代数规则） |
+| `--generic` | 通用 C++ 配置：纯 `CSEConfig`，不含 FreeLB token 过滤、向量钩子或 lattice pass |
 | `-v`, `--verbose` | 逐 pass 打印到 stderr |
 | `--dump-ir` | 打印每个 pass 前后的 IR（到 stdout） |
 | `--verify` | 检查 pass 不变量（效果保持）；违规时退出码 4 |
-| `--lattice NAME` | 用于解析 `LatSet::{q,d,cs2,...}` 并供代价模型使用的 lattice 集合（D2Q5、D2Q9、D3Q7、D3Q15、D3Q19、D3Q27） |
+| `--lattice NAME` | 仅 FreeLB 配置：用于解析 `LatSet::{q,d,cs2,...}` 并供代价模型使用的 lattice 集合（D2Q5、D2Q9、D3Q7、D3Q15、D3Q19、D3Q27） |
 | `-h`, `--help` | 用法 |
 
 ### 生成 FreeLB 的 `.ur.h` 特化
