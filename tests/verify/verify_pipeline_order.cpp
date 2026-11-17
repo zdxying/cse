@@ -2,7 +2,7 @@
 //
 // The order is a behavioural contract: LoopUnroll -> [AfterUnroll] ->
 // constant-fold -> AlgebraicSimplify -> [AfterAlgebra] -> [BeforeReassociate] ->
-// [Reassociate] -> [BeforeCSE] -> CSE -> [ExprRecombine -> AlgebraicSimplify] ->
+// [Reassociate] -> LICM -> [BeforeCSE] -> CSE -> [ExprRecombine -> AlgebraicSimplify] ->
 // [AfterCSE] -> [BeforeValueProp] -> value-prop -> dce -> [BeforeCleanup] ->
 // Cleanup -> [BeforeEmit]. The named stages and the two floating-point gates
 // (Reassociate and ExprRecombine both need allowFpReassoc) are reachable only
@@ -77,22 +77,22 @@ int main() {
   // a. Conservative CSEConfig, recombination off.
   expect("a. conservative",
          cse::PassManager::createDefault(conservative, false),
-         {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "CSE",
+         {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "LICM", "CSE",
           "value-prop", "dce", "Cleanup"});
 
   // b. Every numeric/FP licence on.
   expect("b. aggressive",
          cse::PassManager::createDefault(aggressive(), false),
          {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "Reassociate",
-          "CSE", "value-prop", "dce", "Cleanup"});
+          "LICM", "CSE", "value-prop", "dce", "Cleanup"});
 
   // c. Aggressive plus recombination: the factor extraction and its follow-up
   //    algebraic pass sit between CSE and value propagation.
   expect("c. aggressive + recombine",
          cse::PassManager::createDefault(aggressive(), true),
          {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "Reassociate",
-          "CSE", "ExprRecombine", "AlgebraicSimplify", "value-prop", "dce",
-          "Cleanup"});
+          "LICM", "CSE", "ExprRecombine", "AlgebraicSimplify", "value-prop",
+          "dce", "Cleanup"});
 
   // d. The two plugin slots land after LoopUnroll and after the first
   //    AlgebraicSimplify respectively.
@@ -102,7 +102,7 @@ int main() {
              std::make_unique<ProbePass>("ResolveProbe"),
              std::make_unique<ProbePass>("PostAlgebraProbe")),
          {"LoopUnroll", "ResolveProbe", "constant-fold", "AlgebraicSimplify",
-          "PostAlgebraProbe", "CSE", "value-prop", "dce", "Cleanup"});
+          "PostAlgebraProbe", "LICM", "CSE", "value-prop", "dce", "Cleanup"});
 
   // e. Commutativity/associativity without allowFpReassoc: neither stage that
   //    changes FP rounding may be wired in, even when recombination is asked
@@ -111,7 +111,7 @@ int main() {
   noReassoc.allowFpReassoc = false;
   expect("e. no allowFpReassoc gate",
          cse::PassManager::createDefault(noReassoc, true),
-         {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "CSE",
+         {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "LICM", "CSE",
           "value-prop", "dce", "Cleanup"});
 
   // f. Named stages: BeforeCSE lands after Reassociate and before CSE; BeforeEmit
@@ -124,8 +124,8 @@ int main() {
               std::make_unique<ProbePass>("EmitProbe"));
   expect("f. insert at BeforeCSE + BeforeEmit", recombineBuilder.build(),
          {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "Reassociate",
-          "BeforeCSEProbe", "CSE", "ExprRecombine", "AlgebraicSimplify",
-          "value-prop", "dce", "Cleanup", "EmitProbe"});
+          "LICM", "BeforeCSEProbe", "CSE", "ExprRecombine",
+          "AlgebraicSimplify", "value-prop", "dce", "Cleanup", "EmitProbe"});
 
   // g. Two passes at the same stage run in insertion order, after LoopUnroll.
   cse::PipelineBuilder unrollBuilder(conservative, false);
@@ -134,8 +134,8 @@ int main() {
       .insert(cse::PipelineStage::AfterUnroll,
               std::make_unique<ProbePass>("B"));
   expect("g. same-stage insertion order", unrollBuilder.build(),
-         {"LoopUnroll", "A", "B", "constant-fold", "AlgebraicSimplify", "CSE",
-          "value-prop", "dce", "Cleanup"});
+         {"LoopUnroll", "A", "B", "constant-fold", "AlgebraicSimplify",
+          "LICM", "CSE", "value-prop", "dce", "Cleanup"});
 
   // h. AfterCSE lands after the recombination block and before value propagation.
   cse::PipelineBuilder afterCseBuilder(aggressive(), true);
@@ -143,7 +143,7 @@ int main() {
                          std::make_unique<ProbePass>("AfterCSEProbe"));
   expect("h. insert at AfterCSE", afterCseBuilder.build(),
          {"LoopUnroll", "constant-fold", "AlgebraicSimplify", "Reassociate",
-          "CSE", "ExprRecombine", "AlgebraicSimplify", "AfterCSEProbe",
+          "LICM", "CSE", "ExprRecombine", "AlgebraicSimplify", "AfterCSEProbe",
           "value-prop", "dce", "Cleanup"});
 
   std::printf(failures == 0 ? "\nALL PIPELINE-ORDER CHECKS PASSED\n"

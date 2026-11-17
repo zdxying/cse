@@ -42,7 +42,7 @@ double compute(double a, double b, double c, double d, double e) {
 
 ```
 LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra]
-  → [Reassociate] → CSEPass → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
+  → [Reassociate] → LICM → CSEPass → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
 ```
 
 Bracketed passes are optional or gated by configuration. Plugins insert at

@@ -226,7 +226,7 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
 
 ```
 LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra]
-  → [Reassociate] → CSEPass → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
+  → [Reassociate] → LICM → CSEPass → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
 ```
 
 | Pass | 功能 |
@@ -237,6 +237,7 @@ LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra
 | **AlgebraicSimplify** | 精确恒等式始终运行；交换律排序与常量乘法合并受 `numeric_`/`allowFpReassoc` 门控；特殊值恒等式另有 `allowUnsafeFpIdentities` |
 | **PostAlgebra** | 插件 Pass（`PipelineStage::AfterAlgebra`），FreeLB 注入 **CounterProp**：直线计数器解析（`tensor[i]→tensor[0]`）、降级向量局部索引（`unew[1]→unew_1`）、常量条件折叠 |
 | **Reassociate** | 加法项按全局出现频率重排，使对称语句共享不变前缀（需 `assumeNumericAssociative` **且** `allowFpReassoc`） |
+| **LICM** | 保留循环中的不变量提升：候选须深纯、无副作用、可投机，且不读循环内写/声明名；只处理直接位于 Block 的循环 |
 | **CSEPass** | 跨语句公共子表达式提取（含干扰写检查，见安全模型第 3 条） |
 | **ExprRecombine** | 乘法因子提取（`-r` 启用；除法与不纯节点不参与） |
 | **ValueProp** | 内联简单初值到使用处（初值依赖的变量须在整个函数内未被写过） |
@@ -460,6 +461,21 @@ DCE 删除两类死代码，迭代至不动点（每轮重算读集与写集）�
 提取。带可观察效果的项不越过对它所写状态的读（`analysis/effects.h` 的效果顺序
 oracle 也钉住这一点）。
 
+### 循环不变量外提（LICMPass）
+
+只处理直接位于 `Block` 的循环；单语句循环体没有可插入的前导块，暂不处理。候选必须同时满足：
+
+- 深纯 `isReferentiallyTransparent`：`pure` 不向父节点传播，`f() + 1` 是浅纯的 `BinaryOp`；
+- 无副作用 `hasObservableEffect`：表达式形式的赋值也是副作用；
+- 可投机 `isSpeculatable`：循环可能零次执行，`1/k` 和内存访问不得提前求值；整个三元 /
+  `&&` / `||` 可以提升，守卫留在临时量内部；
+- 不读循环内任何写（`AliasInfo::writtenBy(loop)`，覆盖 init/cond/update/body，并按引用闭包）
+  且不读循环内声明的名字（循环体局部变量在循环外不在作用域）。
+
+提升形式是循环前的 `auto _licm_N = expr;`，循环内所有引用替换为该变量。`crossesStatements()`
+为真，因为计算从循环体移到了前导语句。`ValueProp` 之后新暴露的不变量不会二次提升：管线只跑
+一次 LICM。零次循环时纯表达式会多做一次计算；这是可投机提升的代价，不是语义变化。
+
 ### 前端 C++ 子集
 
 前端是面向内核子集的递归下降解析器。它支持命名空间/`using`/`typename`/`class`
@@ -510,6 +526,7 @@ oracle 也钉住这一点）。
 | **`if`/`else` 体内不做跨语句 CSE** | `nested` 是一个布尔标记：节点只要在条件执行里出现过就整体排除 | 过度保守而非不安全：`if (n>0) { t=a*b; u=a*b; }` 完全不提取；改成支配树即可放开（暂不实施，重启条件见本节末） |
 | **CSE 提取是 O(n²)** | 每提取一个候选就重扫全部语句、重算写集 | 候选多时明显变慢；单遍化可独立进行，判据是 FLOP 与数值校验不变（暂不实施，见本节末） |
 | **解析深度上限 512** | 表达式嵌套超过 512 层报 `CSE-PARSE-DEPTH` 并透传区域 | 防的是栈溢出崩溃；真实内核远低于此 |
+| **LICM 范围有限** | 只处理直接位于 Block 的循环；循环含不纯调用时写集为通配，整个循环不提升；ValueProp 之后新暴露的不变量不会二次提升；不区分使用次数，循环可能零次执行时纯不变量仍会被提升 | 保守而非不安全；需要更大收益时再做收益判断/循环体包装 |
 
 以下改造暂不实施：B1 支配树（放开 `if` 体内 CSE）、C1 CSE 单遍化
 （O(n²)→O(n)）、C2 变量版本化（消除按名驻留 + 写集补偿层）、E1 region 外声明
@@ -526,7 +543,7 @@ C1 是纯性能项，随时可做，判据是单遍化后 FLOP 与数值校验�
 
 | 方向 | 描述 | 状态 |
 |------|------|------|
-| **LICM** | 保留循环形式时的循环不变量外提 | 待实现 |
+| **LICM 扩展** | 现有保守版只处理直接位于 Block 的循环；可扩展到单语句循环体，并按使用次数/循环是否必然执行做收益判断 | 待实现 |
 
 ### 中优先级
 

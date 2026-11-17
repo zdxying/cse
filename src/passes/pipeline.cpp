@@ -8,6 +8,7 @@
 #include "cse_pass.h"
 #include "dce.h"
 #include "expr_recomb.h"
+#include "licm.h"
 #include "loop_unroll.h"
 #include "reassociate.h"
 #include "value_prop.h"
@@ -41,6 +42,9 @@ PipelineBuilder::PipelineBuilder(const CSEConfig& config, bool enableRecombine) 
   if (assoc && config.allowFpReassoc) {
     base(createReassociatePass());
   }
+  // Hoist what is invariant in a loop that survived unrolling, after the
+  // algebraic form has settled and before CSE can share the hoisted temporary.
+  base(createLICMPass());
   gap(PipelineStage::BeforeCSE);
   base(createCSEPass());
   // Factoring a common multiplicand out of a sum is a floating-point regrouping

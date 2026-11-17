@@ -35,7 +35,7 @@ double compute(double a, double b, double c, double d, double e) {
 
 ```
 LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra]
-  → [Reassociate] → CSEPass → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
+  → [Reassociate] → LICM → CSEPass → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
 ```
 
 方括号中的 pass 可选或受配置门控。插件通过 `PipelineBuilder` 在具名阶段

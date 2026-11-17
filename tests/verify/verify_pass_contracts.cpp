@@ -134,8 +134,8 @@ int main(int argc, char** argv) {
   // counter-prop also builds an AliasInfo but is not in the default pipeline
   // (FreeLB injects it at the AfterAlgebra stage), so it never appears in
   // `pm.passes()` here; its declaration is pinned by verify_counter_prop.
-  const std::set<std::string> crossExpected = {"CSE", "LoopUnroll", "Cleanup",
-                                               "dce", "value-prop"};
+  const std::set<std::string> crossExpected = {"CSE", "LICM", "LoopUnroll",
+                                               "Cleanup", "dce", "value-prop"};
   if (crossStmt != crossExpected) {
     std::printf("FAIL  cross-statement contract changed: declaring = {");
     for (const auto& n : crossStmt) std::printf("%s ", n.c_str());

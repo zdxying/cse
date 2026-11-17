@@ -76,6 +76,88 @@ inline DAGNode* rebuildWithOperands(IRModule& mod, DAGNode* node,
   return node;
 }
 
+// Replace every reference to `target` *inside* `node` -- never `node` itself.
+//
+// The rewrite is bottom-up and produces its results through the module's
+// factories rather than assigning into an existing node's operand vector. That
+// assignment was the last place where an interned node's content could change
+// behind its hash: the node stayed registered under a hash that described a
+// different node, so the same node could later be handed back for two different
+// expressions. IRModule::verify() now catches that class of write.
+inline DAGNode* replaceRefsInNode(IRModule& mod, DAGNode* node, DAGNode* target,
+                                  DAGNode* replacement) {
+  if (!node) return nullptr;
+  bool changed = false;
+  std::vector<DAGNode*> ops;
+  ops.reserve(node->operands.size());
+  for (DAGNode* op : node->operands) {
+    DAGNode* r = (op == target)
+                     ? replacement
+                     : replaceRefsInNode(mod, op, target, replacement);
+    ops.push_back(r);
+    if (r != op) changed = true;
+  }
+  if (!changed) return node;
+  return rebuildWithOperands(mod, node, ops);
+}
+
+// Recursively replace all references to `target` with `replacement` in every
+// expression position of `stmt` and its nested statements.
+//
+// The lvalue of an element/member store is *written*, not evaluated: swapping it
+// for a temporary would turn the store into a store to the temporary. Only its
+// index operands -- ordinary expressions -- are rewritten, which is why the root
+// of the lvalue is passed to replaceRefsInNode rather than to the expression-slot
+// rewrite below.
+inline void replaceRefsInStmt(IRModule& mod, StmtIR* stmt, DAGNode* target,
+                              DAGNode* replacement) {
+  if (!stmt) return;
+
+  if (stmt->kind == StmtIRKind::Assign) {
+    auto* assign = static_cast<AssignIR*>(stmt);
+    if (assign->targetExpr) {
+      assign->targetExpr =
+          replaceRefsInNode(mod, assign->targetExpr, target, replacement);
+    }
+  }
+  forEachExpr(
+      stmt,
+      [&](DAGNode*& e) {
+        e = (e == target) ? replacement
+                          : replaceRefsInNode(mod, e, target, replacement);
+      },
+      /*includeLvalue=*/false);
+
+  switch (stmt->kind) {
+    case StmtIRKind::Block: {
+      auto* block = static_cast<BlockIR*>(stmt);
+      for (auto& s : block->stmts)
+        replaceRefsInStmt(mod, s.get(), target, replacement);
+      break;
+    }
+    case StmtIRKind::ForLoop: {
+      auto* f = static_cast<ForLoopIR*>(stmt);
+      replaceRefsInStmt(mod, f->init.get(), target, replacement);
+      replaceRefsInStmt(mod, f->body.get(), target, replacement);
+      break;
+    }
+    case StmtIRKind::IfElse: {
+      auto* ie = static_cast<IfElseIR*>(stmt);
+      replaceRefsInStmt(mod, ie->thenBranch.get(), target, replacement);
+      replaceRefsInStmt(mod, ie->elseBranch.get(), target, replacement);
+      break;
+    }
+    // These kinds own no nested statements (their own slots were visited by
+    // forEachExpr above). Listed explicitly so a new StmtIRKind is a compile
+    // error here rather than a silently missed subtree.
+    case StmtIRKind::ExprStmt:
+    case StmtIRKind::Assign:
+    case StmtIRKind::VarDecl:
+    case StmtIRKind::Return:
+      break;
+  }
+}
+
 // Replace all Variable nodes with the given name in a DAG subtree.
 // Returns the (possibly new) root of the subtree.
 inline DAGNode* substitute(IRModule& mod, DAGNode* root,

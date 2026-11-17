@@ -92,13 +92,13 @@ cost_stage "default" "" default \
   ref_param_store=9 loop_unroll_inline=39 struct_region=2 region_toplevel=3 semantics_fixes=77 \
   chained_accum=3 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=14 cleanup_chain_effects=8 loop_unroll_chain=42 purity_names=2 \
-  zero_product_kind=5
+  zero_product_kind=5 licm=1105
 # `pp_directives` is deliberately absent from this table: every one of its
 # regions is passed through unchanged, so it has no post-pass FLOP count to pin
 # (it reports 0 -> 0). Its oracle is `verify_pp_directives` plus the shape
 # checks in "preprocessor directives" below.
 cost_stage "-r" "-r" r \
-  recombine=24 semantics_fixes=77 effect_order=10
+  recombine=24 semantics_fixes=77 effect_order=10 licm=1105
 
 # Several defects only appear once the aggressive passes are off, so the
 # conservative profile needs its own stage.
@@ -110,7 +110,7 @@ cost_stage "-s" "-s" s \
   ref_param_store=9 loop_unroll_inline=40 struct_region=2 region_toplevel=3 semantics_fixes=76 \
   chained_accum=5 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=16 cleanup_chain_effects=8 loop_unroll_chain=22 speculation=8 loop_escape=15 dce_nested=5 \
-  zero_product_kind=12
+  zero_product_kind=12 licm=1007
 
 # The `a*x +/- a` rewrites do not change the FLOP count, so the pinned totals
 # above cannot detect their loss; check the generated shape directly.
@@ -944,6 +944,14 @@ echo "=== pipeline order contract ==="
   "$ROOT/bin/libcse.a" -o "$WORK/v_pipeline_order"
 "$WORK/v_pipeline_order" | grep -q "ALL PIPELINE-ORDER CHECKS PASSED"
 echo "ok    pipeline order"
+
+# LICM is in the default pipeline; its safety gates (speculation, loop writes,
+# body-local scope) and its idempotence/effect declarations are pinned directly.
+echo "=== LICM safety ==="
+"$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
+  "$VERIFY/verify_licm.cpp" "$ROOT/bin/libcse.a" -o "$WORK/v_licm"
+"$WORK/v_licm" | grep -q "ALL LICM CHECKS PASSED"
+echo "ok    LICM invariants (speculation, write set, body-local scope)"
 
 # CounterPropPass is only injected as the post-algebra pass by the FreeLB
 # emitter, never by createDefault, so `bin/cse` cannot reach it -- its nested-

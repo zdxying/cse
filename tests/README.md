@@ -36,6 +36,7 @@
 | `incdec_safety` | `--x` 被当成 `-x`（自减被代数/重组 pass 抹掉） | `verify_incdec_safety` (+`_safe`) | default / `-s` |
 | `loop_bound` | 非整边界 `i<4.5` 被 `static_cast<int>` 截断、丢迭代 | `verify_loop_bound` (+`_safe`) | default / `-s` |
 | `loop_unroll_semantics` | 复合算子丢失、load 被移过 store | `verify_loop_unroll_semantics` (+`_safe`) | default / `-s` |
+| `licm` | 保留循环中的不变量提升；`1/k`、循环内写、循环内局部变量不得提升 | `verify_licm` | default / `-s` / `-r` |
 | `value_prop_chain` | 平凡局部链内联后留下悬垂引用 | `verify_value_prop_chain` (+`_safe`) | default / `-s` |
 | `cleanup_store_index` | 仅作 store 下标的声明被删 | `verify_cleanup_store_index` (+`_safe`) | default / `-s` |
 | `cleanup_nested` | 嵌套块（`if`/`for`）内的死声明、自赋值须被清理 | `verify_cleanup_nested` (+`_safe`) + 形状检查 | default / `-s` |
@@ -104,7 +105,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   故直接数优化后 IR 里的乘节点，并断言 `assumeFloatOperands` 关闭时整型字面量那条仍保留）、
   `verify_cost`（成本口径本身：按引用次数计费而非唯一节点，在两者结果不同的形状上钉住）、
   `verify_pipeline_order`（默认管线的 stage 顺序契约：精确比对 pass 名，
-  覆盖具名 stage 注入与 `allowFpReassoc` 对 `Reassociate`/`ExprRecombine` 的门控）。
+  覆盖具名 stage 注入与 `allowFpReassoc` 对 `Reassociate`/`ExprRecombine` 的门控）、
+  `verify_licm`（不变量提升的安全门：深纯 + 无副作用 + 可投机 + 不读循环内写/声明名；
+  直接驱动 `LICMPass`，并检查幂等、效果保持与 `crossesStatements` 声明）。
 - **词法**：`verify_lexer`（token 普查；另以 `static_assert` 钉住 `Lexer`/`Parser` 不得由临时量构造——
   它们的输入是借用的，右值重载已 `delete`）。
 - **孪生差分**：`run_tests.sh` 的 `twin_run` 对表中标注孪生差分的夹具（以及
@@ -137,8 +140,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 3. 深度与错误隔离：表达式嵌套上限（超限区域透传、`CSE-PARSE-DEPTH`、退出 3）；
    `error containment`：一个区域失败不得拖垮整文件（退出 2），全部失败退出 3 且仍产出。
 4. 数值校验器（default + `-s` + `-r`），含预处理指令区域的双档验证。
-5. 库级：config 契约、pipeline 顺序契约、counter-prop 嵌套作用域/幂等/效果、builder 守卫、
-   零恒等式触发面、成本口径规则、写集形状、纯度问题、调用分类、预处理指令提取、节点身份表。
+5. 库级：config 契约、pipeline 顺序契约、LICM 安全门、counter-prop 嵌套作用域/幂等/效果、
+   builder 守卫、零恒等式触发面、成本口径规则、写集形状、纯度问题、调用分类、预处理指令提取、
+   节点身份表。
 6. 扫描 oracle：round-trip / 幂等 / 效果保持 / pass 契约 / IR 不变量（含 `bin/cse --verify`）；
    后四者在 conservative/aggressive/recombine 三档运行。
 7. 词法普查、区域覆盖上报、outcome 契约、marker 鲁棒性、token 边界、孪生差分。
