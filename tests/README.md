@@ -163,9 +163,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 
 `make test` 在任何优化测试之前断言：`bin/libcse.a` 不含 `counter_prop.o`、`cuda_skip.o`、
 `lattice_resolve.o`、`ur_emit.o`，且 `bin/libcse_freelb.a` 单独包含它们；随后
-`make install DESTDIR=$WORK/prefix`，用安装后的 `include/cse/` + `libcse.a` 编译并运行
+`make install DESTDIR=$WORK/prefix`，用安装后的 `cse-config` 取编译/链接参数并运行
 一个 smoke：只包含 `cse.h`，定义第三方自定义 pass、经 `PipelineBuilder` 注入，并由
-`driver::optimizeRegion` 运行。`verify_counter_prop` 链接插件库 + 核心库；其它库级
+`driver::optimizeRegion` 运行。`cse.pc` 与 `cse-config` 的版本一致时才算通过。`verify_counter_prop` 链接插件库 + 核心库；其它库级
 verifier 只链接核心库。插件库与插件头文件不安装。
 
 ## 约定

@@ -94,12 +94,13 @@ sanitize:
 
 PREFIX  ?= /usr/local
 DESTDIR ?=
-# The public SDK is the core library plus include/cse. The FreeLB plugin
-# library stays a build artifact for the shipped binaries; its headers are
-# source-level and are not installed.
+CSE_VERSION ?= 0.1.0
+# The public SDK is the core library plus include/cse and the cse-config /
+# pkg-config metadata. The FreeLB plugin library stays a build artifact for the
+# shipped binaries; its headers are source-level and are not installed.
 install: all
 	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/lib" \
-	  "$(DESTDIR)$(PREFIX)/include/cse"
+	  "$(DESTDIR)$(PREFIX)/include/cse" "$(DESTDIR)$(PREFIX)/lib/pkgconfig"
 	install -m 0755 $(TARGET) $(CSEGEN) "$(DESTDIR)$(PREFIX)/bin/"
 	install -m 0644 $(STATIC_LIB) "$(DESTDIR)$(PREFIX)/lib/"
 	install -m 0755 $(DYNAMIC_LIB) "$(DESTDIR)$(PREFIX)/lib/"
@@ -107,6 +108,43 @@ install: all
 	  rel=$${h#$(SRCDIR)/}; \
 	  install -D -m 0644 "$$h" "$(DESTDIR)$(PREFIX)/include/cse/$$rel"; \
 	done
+	@printf '%s\n' \
+	  '#!/bin/sh' \
+	  '# Compile and link flags for the installed CSE core SDK.' \
+	  'prefix=$$(CDPATH= cd -- "$$(dirname -- "$$0")/.." && pwd)' \
+	  'if [ "$$#" -eq 0 ]; then' \
+	  '  echo "usage: cse-config [--cflags|--libs|--version|--prefix]" >&2' \
+	  '  exit 1' \
+	  'fi' \
+	  'want_cflags=0; want_libs=0' \
+	  'for arg in "$$@"; do' \
+	  '  case "$$arg" in' \
+	  '    --cflags) want_cflags=1 ;;' \
+	  '    --libs) want_libs=1 ;;' \
+	  '    --version) echo "$(CSE_VERSION)"; exit 0 ;;' \
+	  '    --prefix) echo "$$prefix"; exit 0 ;;' \
+	  '    --exists) ;;' \
+	  '    -h|--help) echo "usage: cse-config [--cflags|--libs|--version|--prefix]" >&2; exit 0 ;;' \
+	  '    *) echo "cse-config: unknown option: $$arg" >&2; exit 1 ;;' \
+	  '  esac' \
+	  'done' \
+	  'if [ "$$want_cflags" -eq 1 ]; then echo "-I$$prefix/include/cse"; fi' \
+	  'if [ "$$want_libs" -eq 1 ]; then echo "-L$$prefix/lib -lcse"; fi' \
+	  'exit 0' \
+	  > "$(DESTDIR)$(PREFIX)/bin/cse-config"
+	@chmod 0755 "$(DESTDIR)$(PREFIX)/bin/cse-config"
+	@printf '%s\n' \
+	  'prefix=$(PREFIX)' \
+	  'exec_prefix=$${prefix}' \
+	  'libdir=$${exec_prefix}/lib' \
+	  'includedir=$${prefix}/include/cse' \
+	  '' \
+	  'Name: cse' \
+	  'Description: Standalone C++ common-subexpression-elimination optimizer' \
+	  'Version: $(CSE_VERSION)' \
+	  'Cflags: -I$${includedir}' \
+	  'Libs: -L$${libdir} -lcse' \
+	  > "$(DESTDIR)$(PREFIX)/lib/pkgconfig/cse.pc"
 
 clean:
 	rm -rf $(BUILDDIR) $(BINDIR)

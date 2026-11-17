@@ -74,6 +74,44 @@ separately as `libcse_freelb.a` and linked into the two executables. `make
 install` installs the core library and its headers under
 `$(PREFIX)/include/cse`; the plugin library and its headers stay build-level.
 
+### Embedding the core
+
+`make install` also installs the public umbrella header, `cse-config` and
+`lib/pkgconfig/cse.pc`. A consumer-defined pass can run through the core driver
+without the plugin library:
+
+```cpp
+#include "cse.h"
+
+#include <memory>
+#include <string>
+
+class TouchPass : public cse::Pass {
+ public:
+  std::string name() const override { return "Touch"; }
+  void run(cse::IRModule&) override {}
+};
+
+int main() {
+  cse::CSEConfig config;
+  cse::driver::OptimizeOptions options;
+  options.config = config;
+  options.stagePasses.push_back(
+      {cse::PipelineStage::BeforeEmit,
+       [] { return std::make_unique<TouchPass>(); }});
+  auto result = cse::driver::optimizeRegion(
+      "double f(double a, double b) { return a * b + a * b; }", options);
+  return result.outcome == cse::driver::RegionOutcome::Optimized ? 0 : 1;
+}
+```
+
+```bash
+c++ -std=c++17 $(cse-config --cflags) app.cpp $(cse-config --libs)
+# The link line picks libcse.so; add the prefix to the loader path when it is
+# not a system library directory.
+LD_LIBRARY_PATH="$(cse-config --prefix)/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ./a.out
+```
+
 ## Usage
 
 ### Analyze and optimize a `//@cse` region

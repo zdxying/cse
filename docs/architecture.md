@@ -127,8 +127,11 @@ plugins/                       -> 任意核心层
 - `make test` 断言核心库不含 plugin 对象，并在安装到临时 prefix 后用
   `include/cse/` + `libcse.a` 编译运行一个 smoke：它只包含 `cse.h`，定义第三方
   自定义 pass、经 `PipelineBuilder` 注入，并由 `driver::optimizeRegion` 运行。
-- `make install` 安装核心静态/动态库、`cse`/`csegen` 与 `include/cse/`；插件库与
-  插件头文件不安装。消费方用 `-I$(PREFIX)/include/cse`。
+- `make install` 安装核心静态/动态库、`cse`/`csegen`、`include/cse/`、
+  `bin/cse-config` 与 `lib/pkgconfig/cse.pc`；插件库与插件头文件不安装。
+- 消费方用 `cse-config --cflags` / `--libs`（或 `pkg-config cse`）取编译与链接
+  参数，不必知道安装布局。版本由 `CSE_VERSION`（默认 `0.1.0`）同时写入
+  `cse-config --version` 与 `cse.pc`。
 
 ### 公共 API
 

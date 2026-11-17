@@ -105,10 +105,45 @@ int main() {
   return 0;
 }
 EOF
-"$CXX" $EXTRA_CXXFLAGS -std=c++17 -I"$PREFIX_DIR/include/cse" \
-  "$WORK/install_smoke.cpp" "$PREFIX_DIR/lib/libcse.a" -o "$WORK/install_smoke"
-"$WORK/install_smoke"
+CSE_CONFIG="$PREFIX_DIR/bin/cse-config"
+if [[ "$("$CSE_CONFIG" --prefix)" != "$PREFIX_DIR" ]]; then
+  echo "FAIL  cse-config --prefix does not match the install prefix" >&2
+  exit 1
+fi
+cse_cflags="$("$CSE_CONFIG" --cflags)"
+cse_libs="$("$CSE_CONFIG" --libs)"
+if [[ "$cse_cflags" != "-I$PREFIX_DIR/include/cse" ]]; then
+  echo "FAIL  cse-config --cflags: $cse_cflags" >&2
+  exit 1
+fi
+if [[ "$cse_libs" != "-L$PREFIX_DIR/lib -lcse" ]]; then
+  echo "FAIL  cse-config --libs: $cse_libs" >&2
+  exit 1
+fi
+# shellcheck disable=SC2086  # the flags are a deliberately word-split list
+"$CXX" $EXTRA_CXXFLAGS -std=c++17 $cse_cflags \
+  "$WORK/install_smoke.cpp" $cse_libs -o "$WORK/install_smoke"
+# -lcse resolves to the shared library; point the loader at the staging prefix.
+LD_LIBRARY_PATH="$PREFIX_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  "$WORK/install_smoke"
 echo "ok    installed umbrella compiles; a custom pass runs via the SDK"
+
+if command -v pkg-config >/dev/null 2>&1; then
+  if ! PKG_CONFIG_PATH="$PREFIX_DIR/lib/pkgconfig" pkg-config --exists cse; then
+    echo "FAIL  installed cse.pc is not readable by pkg-config" >&2
+    exit 1
+  fi
+  pc_version="$(PKG_CONFIG_PATH="$PREFIX_DIR/lib/pkgconfig" \
+    pkg-config --modversion cse)"
+  config_version="$("$CSE_CONFIG" --version)"
+  if [[ "$pc_version" != "$config_version" ]]; then
+    echo "FAIL  cse.pc reports $pc_version, cse-config reports $config_version" >&2
+    exit 1
+  fi
+  echo "ok    cse.pc and cse-config report the same version"
+else
+  echo "skip  pkg-config not installed; cse.pc only checked by install"
+fi
 
 # ---------------------------------------------------------------------------
 # 1. cost regression: one stage per configuration.

@@ -64,6 +64,42 @@ make clean
 `libcse_freelb.a`，由两个可执行文件静态链接。`make install` 安装核心库与
 `$(PREFIX)/include/cse` 头文件；插件库与插件头文件保留在构建层。
 
+### 嵌入核心库
+
+`make install` 还会安装公共 umbrella 头、`cse-config` 与
+`lib/pkgconfig/cse.pc`。第三方自定义 pass 不需要插件库，直接经核心 driver 运行：
+
+```cpp
+#include "cse.h"
+
+#include <memory>
+#include <string>
+
+class TouchPass : public cse::Pass {
+ public:
+  std::string name() const override { return "Touch"; }
+  void run(cse::IRModule&) override {}
+};
+
+int main() {
+  cse::CSEConfig config;
+  cse::driver::OptimizeOptions options;
+  options.config = config;
+  options.stagePasses.push_back(
+      {cse::PipelineStage::BeforeEmit,
+       [] { return std::make_unique<TouchPass>(); }});
+  auto result = cse::driver::optimizeRegion(
+      "double f(double a, double b) { return a * b + a * b; }", options);
+  return result.outcome == cse::driver::RegionOutcome::Optimized ? 0 : 1;
+}
+```
+
+```bash
+c++ -std=c++17 $(cse-config --cflags) app.cpp $(cse-config --libs)
+# 链接默认选 libcse.so；安装前缀不在系统库路径时，运行时补上：
+LD_LIBRARY_PATH="$(cse-config --prefix)/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ./a.out
+```
+
 ## 用法
 
 ### 分析并优化 `//@cse` 区域
