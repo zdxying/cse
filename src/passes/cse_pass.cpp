@@ -219,45 +219,40 @@ void CSEPass::run(IRModule& module) {
   // hoisted across it (ir/location.h).
   AliasInfo aliases = AliasInfo::build(root);
 
-  // We iterate multiple times because extracting one CSE opportunity
-  // may reveal new ones (e.g., after replacing, a previously unique
-  // subexpression may now be shared).
+  // The extraction loop used to rescan every statement several times per
+  // extracted candidate (node sets, nested/guarded sets, write sets, then a
+  // second scan for the insertion point), which is O(candidates * statements).
+  // The state below is built once and maintained incrementally:
   //
-  // The bound is structural: each iteration extracts exactly one candidate and
-  // that node is then replaced everywhere, so it can never be a candidate
-  // again -- the number of distinct non-leaf nodes bounds the extractions. The
-  // old cap of 100 silently truncated a region with more independent
-  // opportunities (150 shared products produced only 100 temporaries), so the
-  // result depended on how many times the pipeline ran.
-  const int maxIterations = 1 + countNonLeafNodes(block);
-  for (int iteration = 0; iteration < maxIterations; ++iteration) {
-    // Phase 1: For each top-level statement, collect all DAG nodes
-    // nodeToStmts: maps node -> set of statement indices that use it
-    std::unordered_map<DAGNode*, std::vector<size_t>> nodeToStmts;
-
-    for (size_t i = 0; i < block->stmts.size(); i++) {
-      std::unordered_set<DAGNode*> nodesInStmt;
-      collectNodesFromStmt(block->stmts[i].get(), nodesInStmt);
-      for (auto* node : nodesInStmt) {
-        // Only track non-leaf nodes (Constant, Variable are leaves)
-        if (node->kind != NodeKind::Constant && node->kind != NodeKind::Variable) {
-          nodeToStmts[node].push_back(i);
-        }
-      }
+  //   nodeToStmts   non-leaf node -> top-level statement positions using it
+  //   writesPerStmt aligned with block->stmts; a fresh temporary writes nothing
+  //   nestedNodes   invariant: an extraction is top-level and cannot remove a
+  //                 nested occurrence (a nested candidate was filtered out)
+  //   guardedNodes  rebuilt only when the extracted node was itself guarded;
+  //                 moving a guarded subtree into its own initializer preserves
+  //                 the guard for the arms
+  //
+  // The extraction still replaces one candidate per iteration: a new temporary
+  // can change the statement count of a subexpression, so the candidate set is
+  // rebuilt from the maintained index rather than guessed in one pass.
+  std::unordered_map<DAGNode*, std::vector<size_t>> nodeToStmts;
+  std::vector<LocationSet> writesPerStmt(block->stmts.size());
+  for (size_t i = 0; i < block->stmts.size(); i++) {
+    writesPerStmt[i] = aliases.writtenBy(block->stmts[i].get());
+    std::unordered_set<DAGNode*> nodes;
+    collectNodesFromStmt(block->stmts[i].get(), nodes);
+    for (DAGNode* node : nodes) {
+      if (node->kind != NodeKind::Constant && node->kind != NodeKind::Variable)
+        nodeToStmts[node].push_back(i);
     }
+  }
 
-    // Nodes used inside nested (conditionally executed) statements must not be
-    // hoisted to the top level. Collect them once and exclude from extraction.
-    std::unordered_set<DAGNode*> nestedNodes;
-    for (auto& s : block->stmts) collectNestedNodes(s.get(), false, nestedNodes);
+  std::unordered_set<DAGNode*> nestedNodes;
+  for (auto& s : block->stmts) collectNestedNodes(s.get(), false, nestedNodes);
 
-    // Nodes that are only *guarded* by a lazy operator inside a top-level
-    // statement (`k ? a*b : 0`, `a && b`). Hoisting one evaluates it
-    // unconditionally, which is fine when the value is the same either way and
-    // unsafe when it can trap -- `isSpeculatable` (analysis/purity.h) is the
-    // single authority for that. A guarded node that is itself nested at the
-    // statement level stays excluded by the set above.
-    std::unordered_set<DAGNode*> guardedNodes;
+  std::unordered_set<DAGNode*> guardedNodes;
+  auto rebuildGuarded = [&]() {
+    guardedNodes.clear();
     for (auto& s : block->stmts) {
       if (s->kind == StmtIRKind::ForLoop || s->kind == StmtIRKind::IfElse)
         continue;  // statement-level nesting already covers these
@@ -265,32 +260,34 @@ void CSEPass::run(IRModule& module) {
         collectGuardedExprNodes(e, guardedNodes);
       });
     }
+  };
+  rebuildGuarded();
 
-    // Per-statement written variables, needed to reject extractions whose value
-    // would be reused across a write to one of its operands.
-    std::vector<LocationSet> writesPerStmt(block->stmts.size());
-    for (size_t i = 0; i < block->stmts.size(); i++)
-      writesPerStmt[i] = aliases.writtenBy(block->stmts[i].get());
-
-    // Phase 2: Find nodes used in >= 2 different statements
+  // The bound is structural: each iteration extracts one candidate and that
+  // node is then replaced everywhere, so it can never be a candidate again --
+  // the number of distinct non-leaf nodes bounds the extractions. The old cap
+  // of 100 silently truncated a region with more independent opportunities
+  // (150 shared products produced only 100 temporaries), so the result depended
+  // on how many times the pipeline ran.
+  const int maxIterations = 1 + countNonLeafNodes(block);
+  for (int iteration = 0; iteration < maxIterations; ++iteration) {
     struct CSECandidate {
       DAGNode* node;
       std::vector<size_t> stmts;
     };
     std::vector<CSECandidate> candidates;
     for (auto& [node, stmtIndices] : nodeToStmts) {
-      // Remove duplicate statement indices (a node can appear multiple times
-      // in the same statement's expression tree)
-      std::sort(stmtIndices.begin(), stmtIndices.end());
-      stmtIndices.erase(std::unique(stmtIndices.begin(), stmtIndices.end()),
-                        stmtIndices.end());
       if (stmtIndices.size() < 2) continue;
       if (nestedNodes.count(node)) continue;
       // A node reached only through a lazy operator's guarded operand would be
       // evaluated unconditionally once hoisted. That is allowed exactly when
       // the evaluation cannot trap; `1/k` and `arr[i]` are refused.
       if (guardedNodes.count(node) && !isSpeculatable(node)) continue;
-      candidates.push_back({node, stmtIndices});
+      std::vector<size_t> stmts = stmtIndices;
+      std::sort(stmts.begin(), stmts.end());
+      stmts.erase(std::unique(stmts.begin(), stmts.end()), stmts.end());
+      if (stmts.size() < 2) continue;
+      candidates.push_back({node, std::move(stmts)});
     }
 
     if (candidates.empty()) break;
@@ -309,11 +306,6 @@ void CSEPass::run(IRModule& module) {
     bool changed = false;
     for (auto& cand : candidates) {
       DAGNode* target = cand.node;
-
-      // No presence check is needed here: `candidates` was built from the nodes
-      // of the current block in phase 1, and the block is not modified until the
-      // single extraction at the end of this loop body, so every candidate is
-      // still present.
 
       // Reject the candidate if any of the variables it reads is written
       // between the definition point and a later use. `stmts` is sorted and
@@ -339,29 +331,80 @@ void CSEPass::run(IRModule& module) {
       decl->name = varName;
       decl->init = target;
 
-      // Replace all references to target with varNode across all statements
-      for (auto& stmt : block->stmts) {
-        replaceRefsInStmt(module, stmt.get(), target, varNode);
-      }
+      // Replace the target only in the statements that use it. A candidate in
+      // `nestedNodes` was filtered out above, so it has no occurrence inside a
+      // nested statement; `cand.stmts` is the complete use list.
+      //
+      // A replacement rebuilds the parent nodes through the factory, so the old
+      // parent disappears and a new one appears. Diff each affected statement's
+      // node set before/after rather than assuming only the target's subtree
+      // changed: otherwise a rebuilt ternary/call would stay in the index under
+      // its old identity and be extracted a second time.
+      for (size_t stmtIndex : cand.stmts) {
+        std::unordered_set<DAGNode*> oldNodes;
+        collectNodesFromStmt(block->stmts[stmtIndex].get(), oldNodes);
+        replaceRefsInStmt(module, block->stmts[stmtIndex].get(), target,
+                          varNode);
+        std::unordered_set<DAGNode*> newNodes;
+        collectNodesFromStmt(block->stmts[stmtIndex].get(), newNodes);
 
-      // Find the first statement that uses the extracted expression
-      // and insert the VarDecl right before it
-      size_t insertPos = block->stmts.size(); // default: insert at end
-      for (size_t i = 0; i < block->stmts.size(); i++) {
-        std::unordered_set<DAGNode*> nodes;
-        collectNodesFromStmt(block->stmts[i].get(), nodes);
-        // Check if this statement uses the varNode (which replaced target)
-        if (nodes.count(varNode)) {
-          insertPos = i;
-          break;
+        for (DAGNode* node : oldNodes) {
+          if (node->kind == NodeKind::Constant ||
+              node->kind == NodeKind::Variable)
+            continue;
+          if (newNodes.count(node)) continue;
+          auto it = nodeToStmts.find(node);
+          if (it == nodeToStmts.end()) continue;
+          std::vector<size_t>& vec = it->second;
+          vec.erase(std::remove(vec.begin(), vec.end(), stmtIndex), vec.end());
+          if (vec.empty()) nodeToStmts.erase(it);
+        }
+        for (DAGNode* node : newNodes) {
+          if (node->kind == NodeKind::Constant ||
+              node->kind == NodeKind::Variable)
+            continue;
+          if (oldNodes.count(node)) continue;
+          nodeToStmts[node].push_back(stmtIndex);
         }
       }
 
-      // Insert the VarDecl at the computed position
+      // The extracted subtree becomes the new declaration's initializer; index
+      // it after the declaration is inserted.
+      std::unordered_set<DAGNode*> targetNodes;
+      collectExprNodes(target, targetNodes);
+      std::vector<DAGNode*> targetNonLeaf;
+      for (DAGNode* node : targetNodes) {
+        if (node->kind != NodeKind::Constant && node->kind != NodeKind::Variable)
+          targetNonLeaf.push_back(node);
+      }
+
+      // The definition has to precede its first use. `cand.stmts` is sorted and
+      // deduplicated, so its front is exactly that statement; no second scan of
+      // the block is needed.
+      const size_t insertPos = cand.stmts.front();
       block->stmts.insert(block->stmts.begin() + insertPos, std::move(decl));
+      writesPerStmt.insert(writesPerStmt.begin() + insertPos, LocationSet{});
+
+      // Every surviving statement at or after the insertion moved one slot
+      // right; shift the maintained indices in one pass.
+      for (auto& [node, vec] : nodeToStmts) {
+        for (size_t& idx : vec) {
+          if (idx >= insertPos) ++idx;
+        }
+      }
+      // The new declaration's initializer is the extracted subtree.
+      for (DAGNode* node : targetNonLeaf) nodeToStmts[node].push_back(insertPos);
+
+      // Moving a guarded subtree into its own initializer preserves the guard
+      // for its arms; the only node whose guarded status changes is the
+      // extracted root, and only when it was itself guarded.
+      if (guardedNodes.count(target)) rebuildGuarded();
+
       changed = true;
 
-      // Only extract one candidate per iteration to keep things simple
+      // Only extract one candidate per iteration: the replacement can change
+      // the statement count of a subexpression, so the candidate set is rebuilt
+      // from the updated index.
       break;
     }
 
