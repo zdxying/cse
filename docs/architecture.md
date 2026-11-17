@@ -64,6 +64,7 @@ src/
 │   ├── constant_fold.h/cpp    # 常量折叠
 │   ├── algebraic_simplify.h/cpp # 代数简化 + 强度削减 + 常量乘法合并
 │   ├── reassociate.h/cpp # 加法重结合（按全局频率排序，形成共享前缀）
+│   ├── licm.h/cpp        # 循环不变量外提（保守版）
 │   ├── cse_pass.h/cpp    # 跨语句 CSE
 │   ├── expr_recomb.h/cpp # 表达式重组
 │   ├── value_prop.h/cpp  # 值传播
@@ -80,11 +81,56 @@ plugins/
     ├── cuda_skip.h/cpp   # __xx__ token 过滤器
     ├── config.h          # FreeLB 配置工厂函数
     ├── lattice_resolve.h/cpp  # latset::c/w 常量解析（硬编码查找表）
-    ├── counter_prop.h/cpp # 计数器传播（FreeLB 注入的 post-algebra pass）
-    ├── cse_main.cpp      # bin/cse 入口
+    ├── counter_prop.h/cpp # 计数器传播（FreeLB 注入的 AfterAlgebra 阶段 pass）
+    ├── cse_main.cpp      # bin/cse 入口（FreeLB profile）
     ├── ur_emit.h/cpp     # .ur.h 生成器核心（generateUrHeader）
     └── ur_emit_main.cpp  # bin/csegen 入口
 ```
+
+## 模块边界与公共契约
+
+### 源码依赖
+
+依赖方向由 `tests/verify/check_layering.py` 强制（allowlist 为空；唯一豁免是
+`src/ir/ir_builder.h` 转发 shim）：
+
+```
+config/  model/                叶子词汇：不 include 其他项目层
+  ↑
+frontend/                      -> config, model, frontend
+ir/                            -> config, model, ir
+lower/                         -> config, model, frontend, ir, lower
+analysis/                      -> config, model, ir, analysis
+passes/                        -> config, model, ir, analysis, passes
+backend/                       -> config, model, ir, backend
+plugins/                       -> 任意核心层
+```
+
+- `config/` 是 `CSEConfig`（`Token`/`OpCode`/`DAGNode`/`IRModule` 只做前置声明）；
+  `model/` 是后端发射模型。
+- `lower/ir_builder` 是唯一同时依赖 frontend 与 ir 的桥；`src/ir/` 不再 include
+  `frontend/`，`src/backend/` 也不再 include AST。
+- `src/` 不得 include `plugins/`；`plugins/` 只能反向依赖核心。
+- 旧路径 `src/frontend/cse_config.h` 与 `src/ir/ir_builder.h` 保留为转发 shim；
+  后者是检查脚本唯一豁免的文件。
+
+### 产物与安装
+
+- `bin/libcse.a` / `libcse.so`：只由 `src/` 对象组成；`bin/libcse_freelb.a`：
+  只由 `plugins/freelb/` 对象组成。`bin/cse` / `csegen` 静态链接两者。
+- `make test` 断言核心库不含 plugin 对象，并在安装到临时 prefix 后用
+  `include/cse/` + `libcse.a` 编译运行一个 smoke。
+- `make install` 安装核心静态/动态库、`cse`/`csegen` 与 `include/cse/`；插件库与
+  插件头文件不安装。消费方用 `-I$(PREFIX)/include/cse`。
+
+### 公共 API
+
+安装头文件暴露核心流水线的接口：`CSEConfig`、`IRBuilder`、`IRModule`、`Pass`、
+`PassManager` / `PipelineBuilder`、`CodeGen`、`Lexer` / `Parser` /
+`RegionExtractor`，以及 `analysis/` 与 `ir/` 的查询（纯度、效果、位置/别名、成本）。
+这些都是 C++ 源码级接口；当前没有 ABI 版本或 symbol visibility 承诺
+（`libcse.so` 默认导出）。`PassManager::createDefault` 保留为兼容入口，新扩展应使用
+`PipelineBuilder` 的具名阶段。
 
 ## 配置系统
 

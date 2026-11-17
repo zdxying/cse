@@ -4,8 +4,9 @@
 
 ## 1. FreeLB 如何消费引擎
 
-`cse` 分为通用核心 `src/` 与 FreeLB 插件 `plugins/freelb/`，产出
-`libcse.a/.so`、`bin/cse`（通用 `//@cse` CLI）和 `bin/csegen`（`.ur.h` 生成器）。
+`cse` 分为通用核心 `src/` 与 FreeLB 插件 `plugins/freelb/`，产出核心
+`libcse.a/.so`、插件 `libcse_freelb.a`、`bin/cse`（FreeLB profile 的 `//@cse` CLI）
+和 `bin/csegen`（`.ur.h` 生成器）。
 
 FreeLB 的接入：
 
@@ -85,7 +86,7 @@ FreeLB 的接入：
 引擎（本仓库根）：
 
 ```bash
-make                       # 生成 bin/cse, bin/csegen, libcse.a/.so
+make                       # 生成 bin/cse, bin/csegen, libcse.a/.so, libcse_freelb.a
 make test                  # FLOP 回归 + 数值校验 + csegen 冒烟（含 FreeLB 段）
 ./bin/csegen tests/csegen/moment.h /tmp/moment.ur.h
 ```

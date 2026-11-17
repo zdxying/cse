@@ -30,9 +30,8 @@ disagrees with the code, the code wins for local style — report the mismatch.
 - Match the file you edit; `.clang-format` is a fallback, not a licence to
   reformat. `PascalCase` types, `camelCase` functions, `_underscore` members,
   `kName` constants; everything in `namespace cse`, plugins in `cse::freelb`.
-- Related docs: `README*.md` user-facing, `docs/architecture.md` design and known
-  limitations, `docs/cost_model_redesign.md` accounting,
-  `docs/freelb_port_status.md` boundary, `tests/README.md` inventory.
+- Related docs: `README*.md` user-facing, `docs/architecture.md` design/limits,
+  `docs/cost_model_redesign.md`, `docs/freelb_port_status.md`, `tests/README.md`.
 
 ## 2. Invariants that fail silently
 
@@ -117,6 +116,7 @@ code; some print a banner the harness checks. `tests/README.md` is the inventory
 | IR node, identity, slots | `make test`; `verify_node_identity`, `verify_ir_invariants` |
 | purity, write sets, aliasing | `make test`; `verify_purity`, `verify_call_purity`, `verify_write_set` |
 | cost model | `make test`; `verify_cost`; re-baseline pins and explain the delta |
+| module boundary / build | `make test`; `check_layering.py`, library/install smoke in `run_tests.sh` |
 | `plugins/freelb`, `csegen` | `make test`; `tests/csegen` smoke, `csegen --cost`; FreeLB verifiers when a checkout exists |
 | a new fixture | register it in `tests/README.md` and `run_tests.sh` with a cost pin or a verifier |
 | before calling anything done | `make test` all green, then `make sanitize` (ASan/UBSan) |

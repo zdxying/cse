@@ -214,8 +214,9 @@ exception.
 |-------|----------------|
 | Cost regression | FLOP counts for the fixtures in `tests/fixtures/`, run under three configurations (default, `-r`, `-s`) |
 | Numerical | `verify_*` compile and run generated output (semantics_fixes, equilibrium, safety, recombine, parens, store_aware, float_identities, ref_alias, …) |
-| Config contract | `verify_config.cpp` / `verify_counter_prop.cpp` link `libcse.a` and pin the `CSEConfig` switches and plugin-injected passes the CLI cannot isolate |
+| Config contract | `verify_config.cpp` links `libcse.a`; `verify_counter_prop.cpp` links `libcse_freelb.a` + `libcse.a`; both pin the `CSEConfig` switches and plugin-injected passes the CLI cannot isolate |
 | Pass contracts | `verify_pass_contracts.cpp` pins that every default-pipeline pass fires somewhere, only LoopUnroll may forgo effect preservation, and cross-statement passes declare the write-set contract |
+| Module boundary | `check_layering.py` for the source include graph; core/plugin artifact split and an installed-header smoke |
 | Shape checks | grep assertions on generated text, plus `check_stmt_switches.py` (every statement-kind switch stays exhaustive or marked `// partial:`) |
 | `csegen` smoke | representative specializations appear in generated headers |
 | Lattice drift guard | engine tables vs FreeLB `lattice_set.h` (skipped without a FreeLB checkout) |

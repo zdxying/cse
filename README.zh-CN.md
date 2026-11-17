@@ -175,8 +175,9 @@ FreeLB 通过 `third_party/cse` submodule 使用本工具：集成方式、构�
 |------|----------|
 | 代价回归 | `tests/fixtures/` 下各夹具的 FLOP 计数，分三档执行（默认 / `-r` / `-s`） |
 | 数值校验 | `verify_*` 编译并运行生成代码（semantics_fixes、equilibrium、safety、recombine、parens、store_aware、float_identities、ref_alias 等） |
-| 配置契约 | `verify_config.cpp` / `verify_counter_prop.cpp` 链接 `libcse.a`，钉住 CLI 无法隔离的 `CSEConfig` 开关与插件注入的 pass |
+| 配置契约 | `verify_config.cpp` 链接 `libcse.a`；`verify_counter_prop.cpp` 链接 `libcse_freelb.a` + `libcse.a`，钉住 CLI 无法隔离的 `CSEConfig` 开关与插件注入的 pass |
 | pass 契约 | `verify_pass_contracts.cpp` 钉住：默认管线每个 pass 必须能触发、只有 LoopUnroll 可不保效果、跨语句 pass 必须声明写集契约 |
+| 模块边界 | `check_layering.py` 检查源码 include 图；核心/插件产物分离，安装头文件 smoke |
 | 形状检查 | 对生成文本的 grep 断言，以及 `check_stmt_switches.py`（语句 switch 必须穷举或带 `// partial:` 标记） |
 | `csegen` 冒烟 | 生成头中出现预期的代表性特化 |
 | latset 表防漂移 | 引擎表 vs FreeLB `lattice_set.h`（无 FreeLB checkout 时跳过） |
