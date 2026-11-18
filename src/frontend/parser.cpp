@@ -228,6 +228,16 @@ std::unique_ptr<Expr> Parser::parseExpr() {
   return e;
 }
 
+void Parser::enterStmt() {
+  if (++_stmtDepth > kMaxStmtDepth) {
+    const Token& t = peek();
+    throw CSEError({"parse", "CSE-PARSE-DEPTH", t.line, t.col,
+                    "statement nesting exceeds " +
+                        std::to_string(kMaxStmtDepth) +
+                        " levels (the region is too deeply nested to parse)"});
+  }
+}
+
 void Parser::enterExpr() {
   if (++_exprDepth > kMaxExprDepth) {
     const Token& t = peek();
@@ -246,7 +256,11 @@ std::unique_ptr<Expr> Parser::parseAssignment() {
       check(TokenType::AmpAssign) || check(TokenType::PipeAssign) ||
       check(TokenType::CaretAssign)) {
     auto op = advance();
+    // Each right-recursive assignment adds one nesting level; the entry point
+    // (parseExpr) already counted this level once.
+    enterExpr();
     auto rhs = parseAssignment();
+    leaveExpr();
     auto expr = std::make_unique<Expr>(ExprKind::BinaryOp, lhs->loc);
     expr->op = (op.type == TokenType::Assign) ? '=' : op.text[0];
     expr->isAssignment = true;
@@ -262,7 +276,11 @@ std::unique_ptr<Expr> Parser::parseTernary() {
   if (match(TokenType::Question)) {
     auto trueExpr = parseExpr();
     expect(TokenType::Colon);
+    // The false arm recurses directly; a 60k-long `a ? b : c ? d : ...` chain
+    // would otherwise bypass the expression-depth counter.
+    enterExpr();
     auto falseExpr = parseTernary();
+    leaveExpr();
     auto expr = std::make_unique<Expr>(ExprKind::Ternary, cond->loc);
     expr->cond = std::move(cond);
     expr->trueExpr = std::move(trueExpr);
@@ -434,13 +452,17 @@ std::unique_ptr<Expr> Parser::parseMulDiv() {
   return lhs;
 }
 
-std::unique_ptr<Expr> Parser::parseUnary() {
+std::unique_ptr<Expr> Parser::parseUnary() { return parseUnaryImpl(); }
+
+std::unique_ptr<Expr> Parser::parseUnaryImpl() {
   // `++x` / `--x`: one token, because the lexer merged the two characters.
   // `name` records the spelling and `op` the character whose semantics it is
   // confused with, which is what lets the IR keep the two apart.
   if (check(TokenType::PlusPlus) || check(TokenType::MinusMinus)) {
     auto op = advance();
+    enterExpr();
     auto operand = parseUnary();
+    leaveExpr();
     auto expr = std::make_unique<Expr>(ExprKind::UnaryOp, currentLoc());
     expr->op = (op.type == TokenType::PlusPlus) ? '+' : '-';
     expr->name = op.text;  // "++" / "--"
@@ -451,7 +473,9 @@ std::unique_ptr<Expr> Parser::parseUnary() {
   if (check(TokenType::Minus) || check(TokenType::Not) ||
       check(TokenType::Plus) || check(TokenType::Tilde)) {
     auto op = advance();
+    enterExpr();
     auto operand = parseUnary();
+    leaveExpr();
     auto expr = std::make_unique<Expr>(ExprKind::UnaryOp, currentLoc());
     expr->op = op.text[0];
     expr->operand = std::move(operand);
@@ -707,6 +731,13 @@ std::unique_ptr<Expr> Parser::parsePrimary() {
 // ===== Statement parsing =====
 
 std::unique_ptr<Stmt> Parser::parseStmt() {
+  enterStmt();
+  auto stmt = parseStmtImpl();
+  leaveStmt();
+  return stmt;
+}
+
+std::unique_ptr<Stmt> Parser::parseStmtImpl() {
   if (check(TokenType::LBrace)) return parseBlock();
   if (check(TokenType::For)) return parseFor();
   if (check(TokenType::If)) return parseIf();

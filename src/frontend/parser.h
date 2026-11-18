@@ -46,7 +46,8 @@ class Parser {
     // the modelled language, so a region containing one cannot be regenerated
     // from this AST: the guard would disappear and `#if 0` code would come back
     // to life. The driver refuses the region before parsing (CSERegion::
-    // hasDirectives); this counter is the contract for anyone else.
+    // hasDirectives); the driver also checks the lexer tokens in
+    // optimizeRegion; this counter is the contract for anyone else.
     size_t directiveCount = 0;
   };
 
@@ -80,6 +81,12 @@ class Parser {
   static constexpr int kMaxExprDepth = 512;
   void enterExpr();
   void leaveExpr() { --_exprDepth; }
+  // The same bound for statement nesting. `parseStmt` is the recursion point:
+  // a nested `{ }`, `if` chain or `for` body re-enters it, so 60k nested
+  // blocks/ifs used to exhaust the stack before any expression was parsed.
+  static constexpr int kMaxStmtDepth = 512;
+  void enterStmt();
+  void leaveStmt() { --_stmtDepth; }
   std::unique_ptr<Expr> parseAssignment();  // = += -= *= /=
   std::unique_ptr<Expr> parseTernary();     // a ? b : c
   std::unique_ptr<Expr> parseOr();          // ||
@@ -93,11 +100,13 @@ class Parser {
   std::unique_ptr<Expr> parseAddSub();      // + -
   std::unique_ptr<Expr> parseMulDiv();      // * / %
   std::unique_ptr<Expr> parseUnary();       // - + ! ++x --x (type)cast
+  std::unique_ptr<Expr> parseUnaryImpl();   // the recursive body of parseUnary
   std::unique_ptr<Expr> parsePostfix();     // a.b a->b a[i] f(x) x++ x--
   std::unique_ptr<Expr> parsePrimary();     // literals, identifiers, (expr)
 
   // Statement parsing
   std::unique_ptr<Stmt> parseStmt();      // dispatch by first token
+  std::unique_ptr<Stmt> parseStmtImpl();  // the recursive body of parseStmt
   std::unique_ptr<Stmt> parseBlock();     // { stmts }
   std::unique_ptr<Stmt> parseFor();       // for (init; cond; update) body
   std::unique_ptr<Stmt> parseIf();        // if (cond) then [else]
@@ -123,6 +132,8 @@ class Parser {
 
   // Current expression-nesting depth (see kMaxExprDepth).
   int _exprDepth = 0;
+  // Current statement-nesting depth (see kMaxStmtDepth).
+  int _stmtDepth = 0;
 
   size_t _skippedTopLevel = 0;
   size_t _firstSkippedLine = 0;
