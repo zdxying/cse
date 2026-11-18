@@ -65,7 +65,7 @@ documented in [docs/architecture.md](docs/architecture.md).
 make            # bin/cse, bin/csegen, bin/libcse.a, bin/libcse.so, bin/libcse_freelb.a
 make test       # build, then run the whole regression suite
 make release    # clean rebuild with -O2
-make install PREFIX=/usr/local DESTDIR=  # cse/csegen, core libs and include/cse headers
+make install PREFIX=/usr/local DESTDIR=  # binaries, core libs, include/cse, cse-config, cse.pc
 make clean
 ```
 
@@ -126,8 +126,11 @@ LD_LIBRARY_PATH="$(cse-config --prefix)/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 A region starts at a line whose first token is `//@cse` (leading indentation and
 whitespace between `//` and `@cse` are allowed) and runs to the end of the next
 balanced `{ ... }` body or, for a declaration, the next top-level `;`.
-Everything outside the region is copied through unchanged, and the output file
-is always `<input>.cse` next to the source.
+Everything outside the region is copied through unchanged. When at least one
+marker is found, the output is written to `<input>.cse` next to the source.
+Without markers (or when the input/output cannot be opened) no file is written
+and the exit status is 1. Otherwise: 0 all regions readable, 2 some unreadable
+(passed through), 3 none readable, 4 an internal invariant or `--verify` failed.
 
 | Option | Effect |
 |--------|--------|
@@ -152,7 +155,9 @@ is always `<input>.cse` next to the source.
 `csegen <input.h> <output.h>` reads a `// @cse`-marked production header and
 emits fully unrolled specializations for every supported lattice set
 (D2Q5, D2Q9, D3Q7, D3Q15, D3Q19, D3Q27). The input basename must be one of
-`moment`, `equilibrium` or `force`.
+`moment`, `equilibrium` or `force`. An unknown `--lattice`, a region holding a
+namespace/using declaration or an unmodeled top-level construct, and a run that
+would emit zero specializations are errors: exit 1 and no output file.
 
 `--cost` reports before/after FLOP cost measured on the same per-struct
 pipeline that emits the file (`--json` for machine output, `--lattice NAME`
@@ -160,9 +165,9 @@ repeatable to restrict sets). This is what FreeLB's `make cost` uses, so the
 reported cost always matches the generated `.ur.h` — unlike running the generic
 `cse -c`, which does not apply the generator's per-shape vector lowering.
 
-Every run also prints a coverage report to stderr — regions, structs, emitted
-vs skipped, specialization count — so a struct the generator could not handle
-is visible instead of silently dropped:
+Every successful run also prints a coverage report to stderr — regions, structs,
+emitted vs skipped, specialization count (the count equals the emitted text) —
+so a struct the generator could not handle is visible instead of silently dropped:
 `csegen: coverage: 7 regions, 7 structs (7 emitted, 0 skipped), 42 specializations`.
 
 FreeLB consumes this through its `third_party/cse` submodule: see
@@ -197,7 +202,8 @@ preserves behavior through eight mechanisms:
    element or member store counts as a write to the root of its lvalue, which is
    the conservative answer when another pointer may refer to the same object.
 4. **Dominance** — expressions computed inside `if`/`else`/loops are marked
-   nested and never lifted out.
+   nested and never lifted out. A top-level `if` *condition* is guarded as a
+   whole: `10/k` may not be hoisted out of `if (p && (10/k))`.
 5. **Speculation** — `isSpeculatable` (`analysis/purity.h`) answers a different
    question from purity: *may this run where the source did not run it?* It
    keeps `k ? 1/k : 0` from evaluating the division when `k = 0`. A guarded
@@ -209,17 +215,22 @@ preserves behavior through eight mechanisms:
    with the same name are never merged. The rename also fires when the region
    *reads* a name it never declares (`double s = t;` where `t` is a global): the
    later `double t = a;` must not become the same node. Every generated name
-   (`__s`, `__u`, `_cse_`) comes from `IRModule::freshName`, so it can never
-   collide with a user identifier.
+   (`__s`, `__u`, `_cse_`, `_licm_`) comes from `IRModule::freshName`; the builder
+   reserves every identifier the function mentions before renaming, so a name
+   read later in the body cannot be collided with either.
 7. **Loop unrolling precondition** — a loop is only unrolled when every local it
    declares can be inlined or safely renamed, its induction variable is not
    written by `++`/`--` inside the body, is not read *after* the loop statement,
    and the body contains no `break` / `continue` of its own; otherwise the loop
    stays. The induction variable must also be declared in the `for` init (an
-   assignment init keeps the loop).
-8. **Bounded recursion** — expression parsing is capped at 512 nesting levels
-   and reports `CSE-PARSE-DEPTH` instead of overflowing the stack. The region is
-   skipped and passed through, like any other unreadable region.
+   assignment init keeps the loop), and its declared type must be a fundamental
+   scalar or standard unsigned typedef: substituted constants keep that type
+   (`(double)2`, `(unsigned int)0`, `(size_t)0`). An unsigned counter compared
+   with a negative constant, `bool`/`char`, and project typedefs keep the loop.
+8. **Bounded recursion** — expression and statement parsing are capped at 512
+   nesting levels and report `CSE-PARSE-DEPTH` instead of overflowing the stack
+   (unary chains, assignment chains, nested blocks and unbraced `if`s included).
+   The region is skipped and passed through, like any other unreadable region.
 
 The code generator also always prints the tree it was given: a right child at
 equal precedence keeps its parentheses, because under IEEE-754 not only
@@ -256,7 +267,7 @@ exception.
 | Numerical | `verify_*` compile and run generated output (semantics_fixes, equilibrium, safety, recombine, parens, store_aware, float_identities, ref_alias, …) |
 | Config contract | `verify_config.cpp` links `libcse.a`; `verify_counter_prop.cpp` links `libcse_freelb.a` + `libcse.a`; both pin the `CSEConfig` switches and plugin-injected passes the CLI cannot isolate |
 | Pass contracts | `verify_pass_contracts.cpp` pins that every default-pipeline pass fires somewhere, only LoopUnroll may forgo effect preservation, and cross-statement passes declare the write-set contract |
-| Module boundary | `check_layering.py` for the source include graph; core/plugin artifact split and an installed-header smoke |
+| Module boundary | `check_layering.py` for the source include graph; `check_public_api.py` for the public/internal header split; core/plugin artifact split and an installed-header smoke |
 | Shape checks | grep assertions on generated text, plus `check_stmt_switches.py` (every statement-kind switch stays exhaustive or marked `// partial:`) |
 | `csegen` smoke | representative specializations appear in generated headers |
 | Lattice drift guard | engine tables vs FreeLB `lattice_set.h` (skipped without a FreeLB checkout) |

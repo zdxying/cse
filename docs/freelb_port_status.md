@@ -61,8 +61,10 @@ FreeLB 的接入：
 - **前端子集**：
   - `if constexpr` 条件保持不透明（不折叠）；FreeLB 管线里的 `CounterPropPass`
     会折叠普通 `if` 的常量条件（`plugins/freelb/counter_prop.cpp`）。
-  - 循环展开只支持常量起点与常量上界（`for (k=a; k<N; ++k)`，最多 64 次）；
-    上界为命名或表达式时不展开（`src/passes/loop_unroll.cpp`）。
+  - 循环展开只支持常量起点与常量上界（如 `for (k=0; k<4; ++k)`，最多 64 次）；
+    上界为命名或表达式时不展开；计数器类型必须是基本标量或标准无符号 typedef
+    （`size_t`/`uint32_t`…），替换常量携带该类型；项目自定义 typedef、`bool`/`char`
+    以及与负常量比较的 unsigned 计数器不展开（`src/passes/loop_unroll.cpp`）。
   - `Vector` 只覆盖分量式 `+ - * /`、点积、常量分量索引和 `latset::c` 触发；
     无矩阵/张量运算，无通用构造。
   - `opp` 等未登记的调用按不透明/不纯处理；`getOmega`、`template get<>` /
@@ -73,7 +75,8 @@ FreeLB 的接入：
 - **`CounterProp` 的向量局部映射**依赖 `vectorLocalName` 的命名约定
   （`unew[1] → unew_1`），是启发式；作用域变复杂时需改为显式映射。
 - **submodule 工作流**：引擎每次改动需要“引擎提交 + FreeLB 指针 bump”两步。
-- **单消费者**：目前只有 FreeLB 使用；未提供 pkg-config 或 SONAME。
+- **单消费者**：目前只有 FreeLB 使用；已有 `cse-config` 与 `lib/pkgconfig/cse.pc`，
+  但仍没有 SONAME、symbol visibility 或 ABI 版本承诺。
 - **latset 覆盖**：`.ur.h` 仅覆盖 D2Q5/D2Q9/D3Q7/D3Q15/D3Q19/D3Q27；
   D1Q3/D2Q4 不在生成覆盖内。
 - **`verify_force.py` 的语义**：忽略 reference 参数，只读生成文件并按内置公式
@@ -114,7 +117,7 @@ cd ~/FreeLB/examples/cavity3d && make
 
 `src/` 是零 FreeLB 语义的通用引擎：不 include `plugins/`，`CSEConfig` 没有
 latset 字段。判定标准是“无语义依赖”而非“零字面出现”——
-`grep -riE "freelb|latset|lattice" src/` 只命中 6 行注释，它们举例说明通用规则
+`grep -riE "freelb|latset|lattice" src/` 只命中少量注释，它们举例说明通用规则
 （符号常量不进身份、零方向分量、引用别名），不参与任何判断。
 
 FreeLB 的行为只经通用扩展点进入：`CSEConfig::{resolveName, lowerVectors,
@@ -125,7 +128,8 @@ noAlias, assumeFloatOperands}` 与 `PipelineBuilder`（具名阶段
 `lattice_resolve`、`counter_prop`、`ur_emit`、`cuda_skip` 与两个入口）。
 
 构建产物同样分开：`bin/libcse.a` / `libcse.so` 只含 `src/` 对象，FreeLB 实现在
-`bin/libcse_freelb.a`，`cse` / `csegen` 静态链接两者；`make install` 只安装核心库与
-`include/cse` 头文件，插件库与插件头不安装。
+`bin/libcse_freelb.a`，`cse` / `csegen` 静态链接两者；`make install` 安装
+`cse`/`csegen`、核心静态/动态库、`include/cse`、`cse-config` 与 `cse.pc`，
+插件库与插件头不安装。
 
 `tests/csegen/*.h` 与 `tests/verify/check_lattice.py` 是 FreeLB 专属测试。

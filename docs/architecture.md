@@ -47,6 +47,7 @@ src/
 │   ├── diagnostics.h     # Diagnostic / CSEError
 │   └── cse_config.h      # 兼容转发 shim → ../config/cse_config.h
 ├── ir/
+│   ├── alias_class.h     # 声明类型 → 别名类别（含 Unknown 保守档）
 │   ├── dag_node.h        # DAG 节点定义与身份字段表
 │   ├── opcode.h/cpp      # 运算符分类（OpCode）+ 拼写/优先级表
 │   ├── statement.h       # IR 语句定义
@@ -162,6 +163,7 @@ pass 类）。内部头仍随 `make install` 安装，但不属于稳定性承�
 | 前端 | `tokenFilter` / `simplifyBraceInit` | 跳过指定 token；`T{expr}` 是否简化为 `expr` |
 | 数值授权 | `assumeNumericCommutative` / `assumeNumericAssociative` / `allowFpReassoc` / `allowUnsafeFpIdentities` / `assumeFloatOperands` | 交换/结合律、浮点重排、特殊值恒等式、无法证明 kind 时的浮点假设；见「代数规则的授权档」 |
 | 纯度/别名 | `isPureFunction` / `noAlias` | 注册项目纯函数；声明不同指针/引用参数互不别名 |
+| 类型事实 | `typeAliases` / `valueTypeNames` | `optimizeFile` 扫描到的文件级 `using`/`typedef`/结构体名；项目 profile 可预填（如 FreeLB 的 `T`/`CELL`） |
 | 项目钩子 | `resolveName` / `lowerVectors` / `vectorDim` / `isVectorType` / `isVectorProducingCall` / `vectorLocalName` / `constBindings` | 名字→常量、向量降级、非类型模板实参等通用扩展点 |
 | 成本钩子 | `vectorLanes` / `callResultLanes` / `callCost` / `binaryOpCost` | `CostResult` 口径的 lane 与调用成本 |
 
@@ -184,13 +186,17 @@ cse::CSEConfig config = cse::freelb::createFreeLBConfig();
   `allowFpReassoc`；`-s -r` 仍会做因子提取，其它假设档保持关闭。
 - 每个 `//@cse` 区域独立走完整流水线。解析失败的区域**原样输出**，诊断按
   `文件:行:列` 报出（行号是文件中的行，不是区域内的偏移）。
-- 退出码：`0` = 所有标记区域都可读（不可支持但合法的区域是 no-op，不影响退出码），
+- 退出码：`1` = 没有 `//@cse` 标记或输入/输出文件打不开（不产生输出文件），
+  `0` = 所有标记区域都可读（不可支持但合法的区域是 no-op，不影响退出码），
   `2` = 部分区域读不了、原样透传，`3` = 全部区域都读不了，`4` = 内部不变量被破坏或
   `--verify` 失败。
 - 区域提取、逐区域优化、跳过诊断与退出码映射统一由 `driver/optimizeFile`
   （`src/driver/file.cpp`）负责；CLI 只做参数解析、profile 选择与文件读写。
-- 找到标记区域后，输出文件在最后统一写出：正常返回（0/2/3/4）就一定有输出文件。
-  这把「出错」与「崩溃」区分开。
+- `optimizeRegion` 对含预处理指令、或 `using`/`namespace` 与其他顶层类别混合的区域
+  返回 `SkippedUnsupported`（无法保持源码顺序）；函数+结构体可以安全地 struct-first
+  发射，因此不拒绝。namespace 内部的混合类别同理跳过。
+- 找到标记区域后，输出文件在最后统一写出：返回 0/2/3/4 就一定有输出文件；没有标记
+  （退出 1）则不写。这把「出错」与「崩溃」区分开。
 - `--verify` 让 `PassManager` 在每个 pass 前后比较可观察效果；违反效果保持时退出 4。
 
 FreeLB 特定逻辑位于 `plugins/freelb/`：
@@ -216,7 +222,9 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
    （`isReferentiallyTransparent` 递归检查全部操作数）：`DAGNode::pure` 是逐节点
    的，`createBinaryOp` 一律置 `true`，所以 `f() + 1.0` 顶层 `pure` 为真而内部
    调用不纯，浅检查会把它当作可重复求值。丢弃一个值是否安全由
-   `hasObservableEffect` 回答（不纯调用、`++`/`--`、表达式形式的赋值）。
+   `hasObservableEffect` 回答（不纯调用、`++`/`--`、表达式形式的赋值）；
+   `analysis/effects.h` 的 `--verify` 签名只统计不纯调用与 inc/dec，值位置的赋值
+   表达式在 build 期以 `CSE-BUILD-ASSIGN-EXPR` 拒绝，因此 store 复制不靠该签名兜底。
 
 2. **内存与别名**：IRBuilder 预扫描得到只读根（已声明、未被写、未传入调用，且
    不是未获 `noAlias` 许可的指针/引用根）；仅只读根的 load 可去重/跨语句共享，
@@ -224,6 +232,13 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
    **不**自动视为只读根：`const` 只承诺"不通过它写"，不承诺没有别的指针/引用指向
    同一块内存（`f(x, x)` 会让 `f(const V& v, V& w)` 的 `v`、`w` 指向同一对象）；
    `*`、`&`、`[` 形参一视同仁，都靠 `noAlias` 才恢复共享。
+   区域外 `using`/`typedef`/结构体名的事实由 `driver::optimizeFile` 在 token 级扫描后
+   写入 `CSEConfig::typeAliases` / `valueTypeNames`。扫描只采信**文件（全局）作用域**的
+   声明：函数内 `using`、模板形参、`#if` 条件和类成员都不作为事实；同名冲突或无法解析
+   的拼写落到 `AliasClass::Unknown`，在 `!noAlias` 时与指针/引用参数一样按可别名根处理
+   （DCE 不得把它当私有存储删除）。模板别名（`R<T>` 可能是 `T&`）同样保持 Unknown。
+   `AliasInfo` 则把任一可别名根上的写视为可能影响其他可别名根的读。项目（FreeLB）
+   通过 `CSEConfig` 提供 `T`/`Vector` 等按值类型，核心不硬编码这些名字。
 
 3. **赋值可见性**：变量按名字驻留，重新赋值不产生新节点，所以跨语句的改写必须显式
    检查写操作——`CSEPass` 只把子表达式提到"定义点到每个使用点之间都没有写入其
@@ -233,7 +248,9 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
    `ir/location.h` 的 `collectWriteLocations` 记录；只记根是刻意的，因为可能有
    别的指针指向同一对象。`VarDecl` 不记入（它引入新名字，不是覆盖已有值）。这类
    写在 IR 里是结构化语句 `AssignIR`（`targetExpr` + `value`），与 `lowerVectors`
-   无关。
+   无关。值位置的赋值表达式（`y = (x += 1)`、`(x = a) * 2`）没有 IR 节点，
+   builder 会以 `CSE-BUILD-ASSIGN-EXPR` 拒绝整个区域并原样透传，而不是丢掉或
+   复制那次写。
 
 4. **支配安全与可投机性**：出现在 `if`/`else`/循环内的子表达式标记为 nested，
    不参与顶层提取，避免把条件执行的计算提升为无条件计算。表达式级守卫
@@ -242,13 +259,15 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
    `isReferentiallyTransparent` 回答"能不能重复/移动"，`isSpeculatable` 回答
    "能不能在源码不会求值的位置求值"，两者只在陷阱处分歧。于是
    `k ? a*b : 0` 里的 `a*b` 仍被共享，而 `k ? 1/k : 0` 里的除法不会；把整个
-   三元/`&&` 提取是安全的（它保留内部短路）。
+   三元/`&&` 提取是安全的（它保留内部短路）。顶层 `if` 的**整个条件**也属于守卫
+   上下文：`10/k` 不得被单独提到条件之外，但整个 `k && 10/k` 可以作为一个临时量移动。
 
 5. **作用域与生成名**：IRBuilder 维护作用域栈并对遮蔽变量 alpha-rename
    （如 `y__s1`），判据覆盖仍在作用域内的同名、已 pop 的兄弟作用域的同名，以及
-   region 读或写但不声明的外部名字。所有 invent 出来的名字（builder `*__s*`、展开
-   `*__u*`、CSE `_cse_*`）都经 `IRModule::freshName` 分配，保证不等于任何已驻留
-   变量名或已预留名。
+   region 读或写但不声明的外部名字。构建前会预扫描函数中出现的全部标识符并
+   `reserveName`，因此稍后才读到的外部名（`x__s`）也不会与 alpha-rename 撞节点。
+   所有 invent 出来的名字（builder `*__s*`、展开 `*__u*`、CSE `_cse_*`、LICM
+   `_licm_*`）都经 `IRModule::freshName` 分配，保证不等于任何已驻留变量名或已预留名。
 
 6. **循环展开前提**：仅当下列条件全部满足才展开，否则保留循环：
 
@@ -257,6 +276,11 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
    - 循环变量未被循环体改写（`i++`），否则常量替换会得到 `0++`。
    - 循环变量不被循环语句之外读，否则展开删掉它的声明会让那个读悬空。
    - 循环体不含属于本循环的 `break`/`continue`，否则展开会把它们移出所命名的循环。
+   - 计数器声明类型可精确识别为基本整型/浮点或标准无符号 typedef（`int`/`unsigned`/
+     `long`/`double`/`float`/`size_t`/`uint32_t`…）：替换常量携带声明类型
+     （`(double)2`、`(unsigned int)0`、`(size_t)0`），避免 `4/i` 变整除或回绕变负数；
+     `bool`、`char`、项目自定义 typedef、`auto i = 0u` 不展开。无符号计数器与负常量
+     比较（`i < -1`）时也保留循环，因为普通整数替换会翻转比较结果。
 
    「被改写」的判据是 `collectWriteLocations`，覆盖 `++`/`--` 与以表达式形式书写
    的赋值；「循环外被读」的判据是整函数读集减去本循环语句（body + cond + update）
@@ -308,7 +332,7 @@ LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra
 | **PostAlgebra** | 插件 Pass（`PipelineStage::AfterAlgebra`），FreeLB 注入 **CounterProp**：直线计数器解析（`tensor[i]→tensor[0]`）、降级向量局部索引（`unew[1]→unew_1`）、常量条件折叠 |
 | **Reassociate** | 加法项按全局出现频率重排，使对称语句共享不变前缀（需 `assumeNumericAssociative` **且** `allowFpReassoc`） |
 | **LICM** | 保留循环中的不变量提升：候选须深纯、无副作用、可投机，且不读循环内写/声明名；只处理直接位于 Block 的循环 |
-| **CSEPass** | 跨语句公共子表达式提取（含干扰写检查，见安全模型第 3 条） |
+| **CSEPass** | 跨语句公共子表达式提取（含别名/干扰写检查，见安全模型第 2–4 条） |
 | **ExprRecombine** | 乘法因子提取（`-r` 启用；除法与不纯节点不参与） |
 | **ValueProp** | 内联简单初值到使用处（初值依赖的变量须在整个函数内未被写过） |
 | **DCE** | 删除死声明（未初始化/零初始化且未被读写）与死存储（私有存储、无副作用右值） |
@@ -324,7 +348,7 @@ LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra
 |---|---|
 | `AfterUnroll` | `LoopUnroll` 之后、常量折叠之前 |
 | `AfterAlgebra` | 第一次 `AlgebraicSimplify` 之后 |
-| `BeforeReassociate` | `AfterAlgebra` 之后、`Reassociate`/`BeforeCSE` 之前 |
+| `BeforeReassociate` | `AfterAlgebra` 之后、`Reassociate`/`LICM`/`BeforeCSE` 之前 |
 | `BeforeCSE` | `Reassociate`（若启用）之后、CSE 之前 |
 | `AfterCSE` | CSE 与可选的 `ExprRecombine` 块之后 |
 | `BeforeValueProp` | CSE/重组之后、值传播之前 |
@@ -375,13 +399,14 @@ IR 构建期即完成自然去重：节点由按种类划分的工厂创建并 `
 ### 跨语句 CSE（CSEPass）
 
 候选是至少出现在两条顶层语句中的非叶节点。语句级 nested 节点整体排除；表达式级
-守卫节点只在该节点 `isSpeculatable` 时提取。每个候选在提出前检查定义点到每个使用点
+守卫节点只在该节点 `isSpeculatable` 时提取。顶层 `if` 的整个条件树也属于守卫上下文，
+分支则作为 nested 排除。每个候选在提出前检查定义点到每个使用点
 之间没有写入其操作数（`writesPerStmt`），并把引用别名闭包展开到 referent。
 
 提取循环维护增量的 node→statement 索引：写集只算一次，替换只走候选的使用语句，
 插入后只重算受影响语句的节点集。仍逐个提取（替换会重建父节点，改变子表达式的使用
-次数），索引移位与候选重建在最坏情况下仍是超线性的。本机合成输入（800 个独立共享
-乘积，`bin/cse -s`）约从 10.5s 降到 0.5s。
+次数），索引移位与候选重建在最坏情况下仍是超线性的。具体耗时随输入形状与机器变化，
+性能声明须连同命令一起重测。
 
 ### 结构化控制流
 
@@ -522,10 +547,15 @@ DCE 删除两类死代码，迭代至不动点（每轮重算读集与写集）�
 
 ### 循环展开（LoopUnrollPass）
 
-将 `for (i = 0; i < N; ++i)`（N 为字面常量）展开为 N 条语句：克隆循环体、用常量
-替换循环变量、把结果直接拼接进父 Block（保证跨语句 CSE 可见）。循环体局部若仅在
-该循环体内使用则内联并删除声明；若被改写（`t++;`）则改名（`t__u0` …）而非内联，
-否则内联会把 `t` 代进它自己的 `++`。展开前提见「正确性与安全模型」第 6 条。
+将 `for (i = 0; i < N; ++i)`（N 为字面常量）展开为 N 条语句：克隆循环体、用**携带
+计数器声明类型**的常量替换循环变量、把结果直接拼接进父 Block（保证跨语句 CSE 可见）。
+`double i` 得到 `(double)2`，`unsigned i` 得到 `(unsigned int)0`，因此 `4/i` 与回绕语义
+保持不变；类型无法精确识别、或 unsigned 计数器与负常量比较时不展开。`auto t = i` 的
+初始化式也使用带类型的常量，否则 `t` 会被推成 int。循环体局部若仅在该循环体内使用则
+内联并删除声明；
+若被改写（`t++;`）则改名（`t__u0` …）而非内联，否则内联会把 `t` 代进它自己的 `++`。
+体内局部的初值若读取可别名根，也不会跨对另一可别名根的写内联（否则会把读移过写）；
+这类局部同样按迭代改名。展开前提见「正确性与安全模型」第 6 条。
 
 ### 加法重结合（ReassociatePass）
 
@@ -536,7 +566,7 @@ oracle 也钉住这一点）。
 
 ### 循环不变量外提（LICMPass）
 
-只处理直接位于 `Block` 的循环；单语句循环体没有可插入的前导块，暂不处理。候选必须同时满足：
+只处理直接位于 `Block` 的循环；循环体可以是单语句（前导块取父 `Block`）。候选必须同时满足：
 
 - 深纯 `isReferentiallyTransparent`：`pure` 不向父节点传播，`f() + 1` 是浅纯的 `BinaryOp`；
 - 无副作用 `hasObservableEffect`：表达式形式的赋值也是副作用；
@@ -561,15 +591,16 @@ oracle 也钉住这一点）。
 
 不支持的构造：字符串/字符字面量（区域会被跳过并原样输出）；预处理指令不建模
 ——词法器发出 `PreprocessorDirective` 词法单元，区域提取器据此置
-`CSERegion::hasDirectives`，驱动把该区域原样透传并计入 `skipped-unsupported`。
+`CSERegion::hasDirectives` 供 csegen/sweep 使用，`optimizeRegion` 则从 lexer
+token 流判定并透传，计入 `skipped-unsupported`。
 `#` 在注释/字符串里是普通文本。夹具级支持面与缺口见 `tests/README.md`。
 
 ### IR 工具函数
 
 - **`stmt_walk.h`**：`forEachExpr(stmt, visit, includeLvalue=true)` 遍历**语句拥有
   的表达式槽位**；`forEachExprDeep` 含嵌套语句。新增语句种类或槽位只改这里。
-  `includeLvalue=false` 只给 `CSEPass` 用：CSE 不能把 lvalue 换成临时变量，只替换
-  索引里的子表达式。
+  `includeLvalue=false` 只给 `replaceRefsInStmt` 用：它自行重建索引，不能把整个
+  store 目标换成临时量；`CSEPass` 使用默认的 `true`。
 - **`location.h`**：`locationRoot`/`locationOf`、`collectReadNames`/
   `countReadNames`、`collectWriteLocations`、`LocationSet`/`mayAlias`/`AliasInfo`。
   `AliasInfo::writtenBy` 给出一条语句的写集，`isAliasedReferent` 判断某名是否为
@@ -584,22 +615,22 @@ oracle 也钉住这一点）。
 
 | 局限 | 说明 | 影响 |
 |------|------|------|
-| **结合律仅限加法** | 乘法链只在常量因子层面重排 | 一般结合律仍不识别 |
+| **乘法结合律受授权门控** | `AlgebraicSimplify::normalizeProduct` 在 `assumeNumericCommutative`/`assumeNumericAssociative`/`allowFpReassoc` 下把任意乘法因子按左结合重建（`a*(b*c)` → `a*b*c`）；`-s` 保留括号。`ExprRecombine` 仍只做常量因子提取 | 默认档的乘法结合是授权的数值变化；不是“仅加法” |
 | **类型系统不完整** | 类型用字符串表示 | 不支持类型检查、模板实例化、类型推导 |
 | **区域内无错误恢复** | 区域解析失败时整块跳过、原样输出，退出码区分全部成功 / 部分跳过 / 全失败 | 一个区域内只报第一个错误；跨区域已能继续 |
 | **仅处理标记区域** | 只解析 `//@cse` 标记的代码 | 无法跨区域优化 |
-| **作用域只覆盖本区域** | alpha-rename 处理本函数内的遮蔽，以及本区域读过/写过的外部名字；但工具看不到 region 之外的声明 | 若 region 外有一个与 region 内局部同名、且 region 从未读写的名字，两者仍可能共用节点；影响面很窄，彻底修法需要扫描 region 外的顶层声明 |
+| **作用域只覆盖本区域** | alpha-rename 处理本函数内的遮蔽；构建前会预扫描并 reserve 函数中出现的全部标识符，因此生成名不会再与稍后读到的外部名撞节点 | 工具仍看不到 region 之外的声明与类型；外部类型别名需要 `optimizeFile` 的文件级扫描，直接调 `optimizeRegion` 时未知拼写按保守别名类处理 |
 | **数组复合赋值未展开** | `a[i] += x` 保留为 `AssignIR::compoundOp`，未展开为 `a[i] = a[i] + x` | 需要显式读写 lvalue 的重写不会作用于它；求值次数不变 |
 | **无通用 constexpr** | 仅模式匹配已知 lattice | 其他 constexpr 调用仍不透明 |
-| **写集合只看 lvalue 的根** | `collectWriteLocations` 对元素/成员写只记根变量名 | 若两个不同根实际别名同一对象，检查会认为"没写"；`noAlias` 与"根名不同即不别名"是当前的全部依据 |
+| **写集合只看 lvalue 的根** | `collectWriteLocations` 对元素/成员写只记根变量名 | 不同私有局部根仍按名视为不别名；在 `!noAlias` 下，可别名/未知根之间的写会保守地互相干扰（`AliasInfo::writeAffectsRead`），因此不会跨引用参数共享 |
 | **写集合不含声明** | `VarDecl` 不计入写集合 | 名字遮蔽已做 alpha-rename，故不会与旧绑定混淆；新增读写分析时注意这一点 |
 | **break/continue 阻断展开** | 循环体内出现属于本循环的 `break`/`continue` 时不展开该循环 | 该循环体不参与跨语句 CSE（正确性优先）；`break;`/`continue;` 以「名为 `break`/`continue` 的裸变量表达式语句」形式到达 IR |
 | **FLOP 口径是「按引用次数」** | `cost_model` 按每个使用点（引用次数）计费，而非 DAG 唯一节点数；物化临时只算其定义一次（`totalNodes` 仍为唯一节点数） | 近似生成代码的开销：DAG 已哈希去重，而 codegen 在每个使用点重印未物化的节点 |
 | **常量文本不进身份** | `numText` / `symbol` 不是节点身份的一部分 | 同一个常量节点只有一份拼写，可能被算术位置与下标位置共用；下标由 codegen 保证整型 |
 | **`if`/`else` 体内不做跨语句 CSE** | `nested` 是一个布尔标记：节点只要在条件执行里出现过就整体排除 | 过度保守而非不安全：`if (n>0) { t=a*b; u=a*b; }` 完全不提取；改成支配树即可放开（暂不实施，重启条件见本节末） |
-| **CSE 提取仍有超线性项** | 不再每轮重扫全部语句或重算写集；维护增量 node→statement 索引，只重算受影响语句。仍逐个提取，索引移位/候选重建在最坏情况下超线性 | 实测 800 个独立候选约 0.5s（旧实现约 10.5s）；完整单遍化可独立进行，判据仍是 FLOP 与数值校验不变 |
-| **解析深度上限 512** | 表达式嵌套超过 512 层报 `CSE-PARSE-DEPTH` 并透传区域 | 防的是栈溢出崩溃；真实内核远低于此 |
-| **LICM 范围有限** | 只处理直接位于 Block 的循环；循环含不纯调用时写集为通配，整个循环不提升；ValueProp 之后新暴露的不变量不会二次提升；不区分使用次数，循环可能零次执行时纯不变量仍会被提升 | 保守而非不安全；需要更大收益时再做收益判断/循环体包装 |
+| **CSE 提取仍有超线性项** | 不再每轮重扫全部语句或重算写集；维护增量 node→statement 索引，只重算受影响语句。仍逐个提取，索引移位/候选重建在最坏情况下超线性 | 完整单遍化可独立进行，判据仍是 FLOP 与数值校验不变；具体性能数字需连同机器与命令一起重测 |
+| **解析深度上限 512** | 表达式与语句嵌套超过 512 层报 `CSE-PARSE-DEPTH` 并透传区域；一元、赋值链、嵌套块与无花括号 if 都计数 | 防的是栈溢出崩溃；真实内核远低于此 |
+| **LICM 范围有限** | 只处理直接位于 Block 的循环（单语句循环体可用父 Block 作前导块）；循环含不纯调用时写集为通配，整个循环不提升；ValueProp 之后新暴露的不变量不会二次提升；不区分使用次数，循环可能零次执行时纯不变量仍会被提升 | 保守而非不安全；需要更大收益时再做二次提升/收益判断 |
 
 以下改造暂不实施：B1 支配树（放开 `if` 体内 CSE）、C2 变量版本化（消除按名驻留 +
 写集补偿层）、E1 region 外声明扫描、E2 `AssignIR` 双表示统一、P2-7
@@ -615,14 +646,14 @@ CSE 的增量索引（C1 的前半）已落地；完整单遍化可独立进行�
 
 | 方向 | 描述 | 状态 |
 |------|------|------|
-| **LICM 扩展** | 现有保守版只处理直接位于 Block 的循环；可扩展到单语句循环体，并按使用次数/循环是否必然执行做收益判断 | 待实现 |
+| **LICM 扩展** | 单语句循环体已覆盖；可扩展为 ValueProp 后的第二次 LICM，并按使用次数/循环是否必然执行做收益判断 | 待实现 |
 
 ### 中优先级
 
 | 方向 | 描述 | 状态 |
 |------|------|------|
 | **通用 constexpr 求值** | 解析 constexpr 数组/函数，不依赖硬编码表 | 待实现 |
-| **乘法一般结合律** | `(a*b)*c` 与 `a*(b*c)` 视为等价 | 部分实现（常量因子） |
+| **乘法一般结合律** | `(a*b)*c` 与 `a*(b*c)` 在授权档视为等价（`normalizeProduct`）；`-s` 保留括号 | 已实现（受 `assumeNumeric*` + `allowFpReassoc` 门控） |
 | **CounterProp 失效细化** | `updateKnown`/`entrySeedFor` 遇到任何 wildcard 写集就清空整个计数器表；可细化为只失效「实际被写」的计数器 | 待实现（性能优化） |
 
 ### 低优先级
@@ -631,7 +662,9 @@ CSE 的增量索引（C1 的前半）已落地；完整单遍化可独立进行�
 |------|------|------|
 | **错误恢复** | 遇到 `;` 或 `}` 时同步，继续解析 | 待实现 |
 | **CFG 支持** | 支持 break/continue/goto | 待实现 |
-| **效果签名覆盖全部调用** | `analysis/effects.h` 只统计不纯调用，所以“把有副作用的调用误判为纯”在 `--verify` 下不可见；分类边界（qualified builtin / bare / member / 注册表）由 `verify_call_purity` 钉住，但注册表本身是 ground truth，错误注册在 IR 里没有独立证据 | 部分实现 |
+| **效果签名覆盖全部调用** | `analysis/effects.h` 只统计不纯调用与 inc/dec，所以“把有副作用的调用误判为纯”在 `--verify` 下不可见；分类边界（qualified builtin / bare / member / 注册表）由 `verify_call_purity` 钉住，但注册表本身是 ground truth，错误注册在 IR 里没有独立证据 | 部分实现 |
+| **效果签名不含 store** | store 不进入 `--verify` 的签名；值位置赋值表达式已在 build 期拒绝，语句级 store 的复制仍无独立 oracle | 部分实现 |
+| **DCE 的私有存储假设** | `PrivateLocal` 只表示“无其它根可达”，DCE 另外假设赋值是平凡的；带副作用 `operator=` 的类类型仍可能被当死存储删除 | 已知局限；`ir/alias_class.h` 已写明 |
 
 ## 成本模型与实测
 
@@ -640,7 +673,10 @@ CSE 的增量索引（C1 的前半）已落地；完整单遍化可独立进行�
 （`getnorm2 -> 2d-1` 等），未知调用与无法解析的循环会被显式计数
 （`unmodeledCalls` / `unknownLoops`）。子表达式按**引用次数**计费：每个使用点
 一次，物化临时只算其定义一次（`totalNodes` 仍是唯一节点数）；循环体按执行次数
-缩放（三角 `for (b=a; b<d; ++b)` 嵌套精确计数）。规则与实现见
+缩放（三角 `for (b=a; b<d; ++b)` 嵌套精确计数）。计数循环的 start/bound 都必须
+精确求值为有限整数：`i = 2.5`、`i < 4.5`、依赖变量且求值不精确的 bound 会被计入
+`unknownLoops` 并按一次迭代给下界，而不是静默截断。`1e16` 是有限整数但超过枚举上限
+（`kMaxEnum`），同样标为 unknown。规则与实现见
 `src/analysis/cost_model.h` 与 `docs/cost_model_redesign.md`。
 
 ### D3Q19 equilibrium 夹具
@@ -698,7 +734,7 @@ make          # 构建核心静态/动态库、插件库与 bin/cse、bin/csegen
 make test     # 自动构建后运行回归（tests/run_tests.sh）
 make sanitize # ASan/UBSan 下重建并跑同一脚本
 make release  # OPT=-O2 重新构建
-make install PREFIX=/usr/local DESTDIR=  # 安装 cse/csegen、核心库与 include/cse 头文件
+make install PREFIX=/usr/local DESTDIR=  # 安装 cse/csegen、核心库、include/cse、cse-config、cse.pc
 make clean    # 清理
 
 ./bin/cse input.cpp -c         # 分析 FLOP 成本（--json 输出 JSON）
@@ -710,11 +746,12 @@ make clean    # 清理
 ```
 
 `csegen <input.h> <output.h>` 的输入 basename 必须是 `moment` / `equilibrium` /
-`force` 之一，它决定 include 路径与 namespace。`//@cse` 区域内的 `namespace` 会被
-完整处理：其中的 `using`、结构体与函数都经过同一优化管线并原样包裹在
-`namespace X { ... }` 中输出。
+`force` 之一，它决定 include 路径与 namespace。`//@cse` 区域内的 `namespace` 与
+未建模的顶层构造会被明确拒绝（特化必须直接标记在 struct 上）；未知 `--lattice`、
+零结构体/零特化同样以非零退出且不写输出文件。覆盖率中的特化数等于实际发射数。
 
 ## 测试
 
 夹具、校验器与阶段判据的权威清单见 `tests/README.md`；`make test` 运行
-`tests/run_tests.sh`，`make sanitize` 在 ASan/UBSan 下重跑。
+`tests/run_tests.sh`，`make sanitize` 在 ASan/UBSan 下重跑；UBSan 是 hard error
+（`-fno-sanitize-recover`），不会以“只打印 runtime error”的方式通过。

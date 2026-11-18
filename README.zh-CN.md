@@ -56,7 +56,7 @@ LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra
 make            # 生成 bin/cse、bin/csegen、bin/libcse.a、bin/libcse.so、bin/libcse_freelb.a
 make test       # 构建并运行完整回归
 make release    # 清理后以 -O2 重新构建
-make install PREFIX=/usr/local DESTDIR=  # cse/csegen、核心库与 include/cse 头文件
+make install PREFIX=/usr/local DESTDIR=  # 可执行文件、核心库、include/cse、cse-config、cse.pc
 make clean
 ```
 
@@ -113,7 +113,9 @@ LD_LIBRARY_PATH="$(cse-config --prefix)/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
 区域从首个 token 为 `//@cse` 的那一行开始（允许行首缩进，也允许 `//` 与 `@cse`
 之间有空白），到下一个配平的 `{ ... }` 体结束；若标记的是声明，则到下一个顶层
-`;` 结束。区域之外的内容原样保留，输出文件固定为源文件旁的 `<input>.cse`。
+`;` 结束。区域之外的内容原样保留。找到至少一个标记时，输出写到源文件旁的 `<input>.cse`；
+没有标记或输入/输出文件打不开时不写文件，退出码为 1。其余退出码：0 全部区域可读，
+2 部分区域读不了（原样透传），3 全部区域读不了，4 内部不变量或 `--verify` 失败。
 
 | 选项 | 作用 |
 |------|------|
@@ -137,14 +139,16 @@ LD_LIBRARY_PATH="$(cse-config --prefix)/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
 `csegen <input.h> <output.h>` 读取带 `// @cse` 标记的生产头文件，为每个受支持的格子集
 （D2Q5、D2Q9、D3Q7、D3Q15、D3Q19、D3Q27）发射完全展开的特化。输入文件的 basename
-必须是 `moment`、`equilibrium` 或 `force` 之一。
+必须是 `moment`、`equilibrium` 或 `force` 之一。未知 `--lattice`、区域内含
+namespace/using 或未建模顶层构造、以及不会发射任何特化的运行都是错误：退出 1 且
+不写输出文件。
 
 `--cost` 报告与生成同一管线测得的优化前后 FLOP（`--json` 机器可读，
 `--lattice NAME` 可重复以限定格子集）。FreeLB 的 `make cost` 用的就是它，因此报告的
 成本始终与生成的 `.ur.h` 一致；通用的 `cse -c` 不施加生成器按结构体形状做的向量降级，
-两者不可混用。每次运行还会向 stderr 打印覆盖率报告
-（区域数 / 结构体数 / 发射与跳过数 / 特化总数），生成器无法处理的结构体会显式
-可见而不是被悄悄丢掉：
+两者不可混用。每次成功运行还会向 stderr 打印覆盖率报告
+（区域数 / 结构体数 / 发射与跳过数 / 特化总数；总数等于实际发射文本），生成器无法
+处理的结构体会显式可见而不是被悄悄丢掉：
 `csegen: coverage: 7 regions, 7 structs (7 emitted, 0 skipped), 42 specializations`。
 
 FreeLB 通过 `third_party/cse` submodule 使用本工具：集成方式、构建入口与当前状态见
@@ -167,7 +171,8 @@ FreeLB 通过 `third_party/cse` submodule 使用本工具：集成方式、构�
    才提取；值传播只内联"初值依赖的变量在整个函数内都没被写过"的定义。元素/成员写
    （`a[i] = v`、`p->f = v`）算作对 lvalue **根**的写——可能有别的指针指向同一对象，
    这是保守答案。
-4. **支配**：位于 `if`/`else`/循环内的表达式标记为 nested，绝不外提。
+4. **支配**：位于 `if`/`else`/循环内的表达式标记为 nested，绝不外提。顶层 `if` 的
+   整个条件也属于守卫上下文：`if (p && (10/k))` 中的 `10/k` 不得被单独提出。
 5. **可投机性**：`isSpeculatable`（`analysis/purity.h`）回答的是另一个问题——
    *这个求值能不能放到源码不会执行它的位置？* 它与"能否重复求值"只在陷阱处分歧：
    `1/k` 可以重复求值（值相同）但不可投机（`k=0` 时 trap）。它保证
@@ -177,14 +182,16 @@ FreeLB 通过 `third_party/cse` submodule 使用本工具：集成方式、构�
 6. **作用域**：遮蔽变量做 alpha-rename，同名但无关的声明不会被误合并。
    当 region **读取**一个它从未声明的名字时（`double s = t;` 而 `t` 是全局），
    后续的 `double t = a;` 也必须改名，否则两者会成为同一个节点。
-   所有生成名（`__s`、`__u`、`_cse_`）都来自 `IRModule::freshName`，
-   因此永远不会与用户标识符撞名。
+   所有生成名（`__s`、`__u`、`_cse_`、`_licm_`）都来自 `IRModule::freshName`；
+   构建前还会 reserve 函数中出现的全部标识符，因此稍后才读到的外部名也不会撞节点。
 7. **展开前提**：只有当循环体声明的每个局部变量都能被内联或安全改名、循环变量未被循环体内的
    `++`/`--` 改写、**循环变量不在循环语句之外被读**、且循环体不含属于本循环的
    `break`/`continue` 时才展开，否则保留循环。循环变量还须在 `for` 初始化子句中声明
-   （初始化子句为赋值时也不展开）。
-8. **递归有界**：表达式解析深度上限 512 层，超限报 `CSE-PARSE-DEPTH` 并把区域原样透传，
-   而不是栈溢出崩溃。
+   （初始化子句为赋值时也不展开），且声明类型必须是基本标量或标准无符号 typedef；
+   替换常量携带该类型（`(double)2`、`(unsigned int)0`、`(size_t)0`）。unsigned 计数器
+   与负常量比较、`bool`/`char`、项目自定义 typedef 时保留循环。
+8. **递归有界**：表达式与语句解析深度上限 512 层（一元链、赋值链、嵌套块、无花括号 if
+   都计数），超限报 `CSE-PARSE-DEPTH` 并把区域原样透传，而不是栈溢出崩溃。
 
 代码生成还会**原样打印它拿到的树**：同优先级的右子节点一律保留括号——IEEE-754 下不仅
 `a - (b - c)`、`a / (b * c)` 不等于去括号的形式，连 `a * (b * c)` 与 `(a * b) * c`
@@ -215,7 +222,7 @@ FreeLB 通过 `third_party/cse` submodule 使用本工具：集成方式、构�
 | 数值校验 | `verify_*` 编译并运行生成代码（semantics_fixes、equilibrium、safety、recombine、parens、store_aware、float_identities、ref_alias 等） |
 | 配置契约 | `verify_config.cpp` 链接 `libcse.a`；`verify_counter_prop.cpp` 链接 `libcse_freelb.a` + `libcse.a`，钉住 CLI 无法隔离的 `CSEConfig` 开关与插件注入的 pass |
 | pass 契约 | `verify_pass_contracts.cpp` 钉住：默认管线每个 pass 必须能触发、只有 LoopUnroll 可不保效果、跨语句 pass 必须声明写集契约 |
-| 模块边界 | `check_layering.py` 检查源码 include 图；核心/插件产物分离，安装头文件 smoke |
+| 模块边界 | `check_layering.py` 检查源码 include 图；`check_public_api.py` 检查公共/内部头划分；核心/插件产物分离，安装头文件 smoke |
 | 形状检查 | 对生成文本的 grep 断言，以及 `check_stmt_switches.py`（语句 switch 必须穷举或带 `// partial:` 标记） |
 | `csegen` 冒烟 | 生成头中出现预期的代表性特化 |
 | latset 表防漂移 | 引擎表 vs FreeLB `lattice_set.h`（无 FreeLB checkout 时跳过） |

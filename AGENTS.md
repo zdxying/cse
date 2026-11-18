@@ -61,23 +61,27 @@ relative order of impure calls and increments.
 
 **Speculation is not duplication** — a guarded operand (ternary arm, right side of
 `&&`/`||`) may be hoisted only when `isSpeculatable`, or `k ? 1/k : 0` traps at
-`k == 0`. Expressions inside `if`/`else`/loops are nested and never lifted out.
+`k == 0`. Expressions inside `if`/`else`/loops are nested and never lifted out;
+a top-level `if` condition is guarded as a whole (`10/k` may not be hoisted alone).
 
 **Memory and aliasing** — cross-statement rewrites consult
 `AliasInfo::build(...).writtenBy(stmt)` (`src/ir/location.h`), never a hand-built
 walker; element/member writes count against the lvalue root. A pass reusing
 computation across statements overrides `Pass::crossesStatements()` and checks
 writes. `const T*` / `const T&` are not read-only roots: `f(x, x)` may bind both;
-only `CSEConfig::noAlias` (the FreeLB profile) licenses sharing them.
+only `CSEConfig::noAlias` (the FreeLB profile) licenses sharing them. Otherwise
+unknown/typedef spellings are `AliasClass::Unknown`: they interfere with other
+aliasable roots and DCE must not treat them as private storage.
 
 **Slots and statements** — every expression slot is listed once, in
 `forEachExpr`/`forEachExprDeep` (`src/ir/stmt_walk.h`); a new kind or slot goes
-there. `CSEPass` walks with `includeLvalue=false`: a write target must not become
-a temporary. `AssignIR` sets exactly one of `target`/`targetExpr`, and a compound
+there. `replaceRefsInStmt` is the only walker that passes `includeLvalue=false`
+(it rebuilds an index and must not replace the whole store target); CSE uses the
+default. `AssignIR` sets exactly one of `target`/`targetExpr`, and a compound
 store keeps `compoundOp` so a side-effecting lvalue is evaluated once.
 
-**Names and kinds** — generated names (`__s`, `__u`, `_cse_`) come only from
-`IRModule::freshName`/`reserveName`. Types are strings: never fold division by
+**Names and kinds** — generated names (`__s`, `__u`, `_cse_`, `_licm_`) come only
+from `IRModule::freshName`/`reserveName`; every mentioned identifier is reserved first. Types are strings: never fold division by
 zero, never rewrite division as multiplication, keep a right child's parentheses
 at equal precedence (`a*(b*c) != (a*b)*c` under IEEE-754), keep int/float kind
 (`4.0/3` vs `4/3`), never emit a non-finite literal. The zero identities
@@ -86,19 +90,21 @@ licenses an unprovable operand as floating, and a proven integer wins.
 
 **Control flow and limits** — loop control is a bare-variable `ExprStmt` named
 `break`/`continue`; `isLoopControl` owns that test. Only counted loops with
-constant bounds unroll (max 64); unrolling refuses a loop whose induction variable
+constant bounds unroll (max 64), and the counter type must be provable so constants
+keep it (`(double)2`, `(unsigned int)0`); unrolling refuses a loop whose induction variable
 is written in the body or read after it, whose body has its own `break`/`continue`,
 or whose locals cannot be inlined or renamed safely. Directives are not modelled,
-so a region containing one is passed through. Nesting is capped at 512
-(`CSE-PARSE-DEPTH`): a deeper region is skipped, never a crash.
+so a region containing one is passed through. Value-position assignments are
+rejected (`CSE-BUILD-ASSIGN-EXPR`), never silently lowered. Nesting is capped at
+512 (`CSE-PARSE-DEPTH`) on every recursive path: a deeper region is skipped.
 
 **Reporting** — errors are typed: `CSEError` with
 `Diagnostic{phase, code, line, col, message}` and a stable code
 (`CSE-PARSE-EXPECT`, `CSE-PARSE-DEPTH`, ...), never a bare `std::runtime_error`. A
 failed region is passed through and counted as skipped, not an error. A silent
-no-op must never look like success: report through enum results and exit codes — 0
-all readable (unsupported is a legal no-op), 2 some unreadable, 3 none readable, 4
-internal invariant or `--verify`. Switches over `StmtIRKind` list every enumerator
+no-op must never look like success: report through enum results and exit codes — 1
+no markers or I/O failure (no output), 0 all readable (unsupported is a legal
+no-op), 2 some unreadable, 3 none readable, 4 internal invariant or `--verify`. Switches over `StmtIRKind` list every enumerator
 or carry `// partial:` on `default:` (`tests/verify/check_stmt_switches.py`).
 Determinism: break sort ties by `node->id`, never by `unordered_map` order.
 
@@ -111,20 +117,21 @@ code; some print a banner the harness checks. `tests/README.md` is the inventory
 | Change | Required |
 | --- | --- |
 | `docs/`, `README*.md` | no run; commands and links must resolve |
-| one pass, or a pass rule | `make test`, plus `verify_pass_contracts` and `verify_ir_idempotence` |
-| frontend lexer/parser | `make test`; `verify_lexer` and the `frontend_*` fixtures |
+| one pass, or a pass rule | `make test`, `verify_pass_contracts`, `verify_ir_idempotence`; `verify_if_condition_guard` for CSE, `verify_loop_counter_kind` for unroll |
+| frontend lexer/parser | `make test`; `verify_lexer`, `verify_parse_depth`, `verify_assign_expression`, `frontend_*` fixtures |
 | IR node, identity, slots | `make test`; `verify_node_identity`, `verify_ir_invariants` |
-| purity, write sets, aliasing | `make test`; `verify_purity`, `verify_call_purity`, `verify_write_set` |
+| purity, write sets, aliasing | `make test`; `verify_purity`, `verify_call_purity`, `verify_write_set`, `verify_alias_classes`, `verify_type_classification`, `verify_alias_scan` |
 | cost model | `make test`; `verify_cost`; re-baseline pins and explain the delta |
-| module boundary / build | `make test`; `check_layering.py`, library/install smoke in `run_tests.sh` |
-| `plugins/freelb`, `csegen` | `make test`; `tests/csegen` smoke, `csegen --cost`; FreeLB verifiers when a checkout exists |
-| a new fixture | register it in `tests/README.md` and `run_tests.sh` with a cost pin or a verifier |
+| module boundary / build | `make test`; `check_layering.py`, `check_public_api.py`, library/install smoke |
+| driver / public API | `make test`; `verify_driver`, `verify_pipeline_order`, `check_public_api.py` |
+| `plugins/freelb`, `csegen` | `make test`; `verify_csegen`, `verify_lattice_resolve`, `tests/csegen` smoke, `csegen --cost`; FreeLB verifiers when a checkout exists |
+| a new fixture | register it in `tests/README.md` and `run_tests.sh` with a cost pin, a verifier, or an explicit global-sweep note |
 | before calling anything done | `make test` all green, then `make sanitize` (ASan/UBSan) |
 
 - A pass wired in but never firing is a test failure by design.
 - FLOP pins are blind to shape and order: missing parentheses, reordered effects,
   `-0.0`, pre/post `y++`. A behavioural change needs a numeric or shape oracle.
-- Re-measure any pin with `bin/cse <fixture> -c` and say why it moved.
+- Re-measure any pin on a temp copy (`bin/cse <fixture> -c` writes `.cse`) and explain it.
 - `make sanitize` leaves instrumented objects in `bin/`; run `make clean && make`
   before a plain `make test`, or the verifiers fail to link.
 - Missing tool? Run what you can and say which row was not met; never skip a gate.
