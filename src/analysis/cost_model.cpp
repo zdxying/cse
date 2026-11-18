@@ -1,6 +1,8 @@
 #include "cost_model.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -39,13 +41,75 @@ std::string calleeName(DAGNode* call) {
 
 // ---- constant evaluation over loop-var bindings -------------------------
 
-std::optional<long long> evalConst(DAGNode* n,
-                                   const std::unordered_map<std::string,
-                                                            long long>& env) {
+// 2^63, the first double above LLONG_MAX (LLONG_MAX itself rounds up to it).
+constexpr double kLongLongLimit = 9223372036854775808.0;
+
+// Read `n` as an integral constant. `constVal` is a double because the IR keeps
+// one numeric spelling, so a fractional bound must be rejected, not truncated:
+// `for (i = 0; i < 4.5; ++i)` really runs five times (i = 0..4), and costing the
+// truncated bound 4 would silently undercount it while leaving `unknownLoops`
+// at zero. A non-finite or unrepresentable value cannot be counted either.
+bool integralConst(const DAGNode* n, long long& out) {
+  if (!n || n->kind != NodeKind::Constant) return false;
+  const double v = n->constVal;
+  if (!std::isfinite(v)) return false;
+  if (v != std::trunc(v)) return false;
+  if (v < -kLongLongLimit || v >= kLongLongLimit) return false;
+  out = static_cast<long long>(v);
+  return true;
+}
+
+// True when every value `n` can take is a finite integer. A variable is
+// accepted because a bound may name an enclosing loop variable, whose bound
+// values are integral by construction; anything the evaluator cannot fold
+// (calls, loads, casts) is not a counted extent.
+bool integralExtent(const DAGNode* n) {
+  if (!n) return true;  // an absent expression is the constant 0
+  switch (n->kind) {
+    case NodeKind::Constant: {
+      long long v = 0;
+      return integralConst(n, v);
+    }
+    case NodeKind::Variable:
+      return true;
+    case NodeKind::UnaryOp:
+      if (n->operands.size() != 1) return false;
+      if (n->op != OpCode::Neg && n->op != OpCode::Pos) return false;
+      return integralExtent(n->operands[0]);
+    case NodeKind::BinaryOp:
+      if (n->operands.size() != 2) return false;
+      if (n->op != OpCode::Add && n->op != OpCode::Sub &&
+          n->op != OpCode::Mul && n->op != OpCode::Div)
+        return false;
+      return integralExtent(n->operands[0]) && integralExtent(n->operands[1]);
+    default:
+      return false;
+  }
+}
+
+// Evaluate a constant expression over loop-variable bindings.
+//
+// `exact` is the loop-extent contract: a value that is not a finite integer (a
+// fractional constant, a non-exact floating division, overflow, an unproven
+// kind) yields nullopt instead of a truncated trip count. Both start and bound
+// are evaluated exactly; a fractional start would otherwise change the count
+// (e.g. `for (double i = 2.5; i > 0; --i)` is three iterations, not two).
+std::optional<long long> evalConst(
+    DAGNode* n, const std::unordered_map<std::string, long long>& env,
+    bool exact) {
   if (!n) return std::nullopt;
   switch (n->kind) {
-    case NodeKind::Constant:
-      return static_cast<long long>(n->constVal);
+    case NodeKind::Constant: {
+      if (exact) {
+        long long v = 0;
+        if (!integralConst(n, v)) return std::nullopt;
+        return v;
+      }
+      const double v = n->constVal;
+      if (!std::isfinite(v)) return std::nullopt;
+      if (v < -kLongLongLimit || v >= kLongLongLimit) return std::nullopt;
+      return static_cast<long long>(v);
+    }
     case NodeKind::Variable: {
       auto it = env.find(n->name);
       if (it == env.end()) return std::nullopt;
@@ -53,23 +117,44 @@ std::optional<long long> evalConst(DAGNode* n,
     }
     case NodeKind::UnaryOp: {
       if (n->operands.size() != 1) return std::nullopt;
-      auto v = evalConst(n->operands[0], env);
+      auto v = evalConst(n->operands[0], env, exact);
       if (!v) return std::nullopt;
-      if (n->op == OpCode::Neg) return -*v;
+      if (n->op == OpCode::Neg) {
+        if (*v == std::numeric_limits<long long>::min()) return std::nullopt;
+        return -*v;
+      }
       if (n->op == OpCode::Pos) return *v;
       return std::nullopt;
     }
     case NodeKind::BinaryOp: {
       if (n->operands.size() != 2) return std::nullopt;
-      auto a = evalConst(n->operands[0], env);
-      auto b = evalConst(n->operands[1], env);
+      auto a = evalConst(n->operands[0], env, exact);
+      auto b = evalConst(n->operands[1], env, exact);
       if (!a || !b) return std::nullopt;
+      long long r = 0;
       switch (n->op) {
-        case OpCode::Add: return *a + *b;
-        case OpCode::Sub: return *a - *b;
-        case OpCode::Mul: return *a * *b;
+        case OpCode::Add:
+          if (__builtin_add_overflow(*a, *b, &r)) return std::nullopt;
+          return r;
+        case OpCode::Sub:
+          if (__builtin_sub_overflow(*a, *b, &r)) return std::nullopt;
+          return r;
+        case OpCode::Mul:
+          if (__builtin_mul_overflow(*a, *b, &r)) return std::nullopt;
+          return r;
         case OpCode::Div:
-          return *b == 0 ? std::nullopt : std::optional<long long>(*a / *b);
+          if (*b == 0) return std::nullopt;
+          if (*a == std::numeric_limits<long long>::min() && *b == -1)
+            return std::nullopt;
+          if (exact) {
+            // Integer division truncates, so it is a valid iteration count only
+            // when the quotient is exact; an unproven kind cannot tell
+            // `n / 2` from `n / 2.0`.
+            if (n->numKind == NumericKind::Float && *a % *b != 0)
+              return std::nullopt;
+            if (n->numKind == NumericKind::Unknown) return std::nullopt;
+          }
+          return *a / *b;
         default: return std::nullopt;
       }
     }
@@ -86,15 +171,26 @@ void collectFreeVars(DAGNode* n, std::set<std::string>& out) {
 
 // Number of iterations of `for (v = lo; v < hi / <= hi; v += step)`, where
 // `step` may be negative (descending). Returns 0 for an empty range or step 0.
-long long tripCount(long long lo, long long hi, long long step, bool inclusive) {
+std::optional<long long> tripCount(long long lo, long long hi, long long step,
+                                   bool inclusive) {
   if (step == 0) return 0;
+  __int128 n = 0;
   if (step > 0) {
-    if (inclusive) return hi < lo ? 0 : (hi - lo) / step + 1;
-    return hi <= lo ? 0 : (hi - lo + step - 1) / step;
+    const __int128 s = step;
+    if (inclusive)
+      n = hi < lo ? 0 : (static_cast<__int128>(hi) - lo) / s + 1;
+    else
+      n = hi <= lo ? 0 : (static_cast<__int128>(hi) - lo + s - 1) / s;
+  } else {
+    const __int128 s = -static_cast<__int128>(step);
+    if (inclusive)
+      n = hi > lo ? 0 : (static_cast<__int128>(lo) - hi) / s + 1;
+    else
+      n = hi >= lo ? 0 : (static_cast<__int128>(lo) - hi + s - 1) / s;
   }
-  long long s = -step;
-  if (inclusive) return hi > lo ? 0 : (lo - hi) / s + 1;
-  return hi >= lo ? 0 : (lo - hi + s - 1) / s;
+  if (n <= 0) return 0;
+  if (n > std::numeric_limits<long long>::max()) return std::nullopt;
+  return static_cast<long long>(n);
 }
 
 // ---- lane inference ------------------------------------------------------
@@ -207,6 +303,25 @@ bool recognizeLoop(ForLoopIR* f, LoopDesc& d) {
   if (!(lhs->kind == NodeKind::Variable && lhs->name == d.var)) return false;
   d.bound = rhs;
 
+  // The bound must denote a finite integer. `i < 4.5` is a real five-iteration
+  // loop (i = 0..4), so truncating the bound to 4 would silently undercount it;
+  // an infinite or unrepresentable bound cannot be counted at all. Rejecting
+  // here routes the loop to the unknown-loop path, which reports it.
+  if (!integralExtent(d.bound)) return false;
+
+  // A constant bound must be integral *now*: `9.0 / 2` is a real 4.5 bound and
+  // cannot be a trip count. A bound that names an enclosing loop variable is
+  // checked when that variable is bound.
+  {
+    std::set<std::string> free;
+    collectFreeVars(d.bound, free);
+    if (free.empty()) {
+      std::unordered_map<std::string, long long> none;
+      if (!evalConst(d.bound, none, /*exact=*/true)) return false;
+      if (d.start && !evalConst(d.start, none, /*exact=*/true)) return false;
+    }
+  }
+
   // update: ++i / i++ / i += k / --i / i-- / i -= k. A prefix `++i` arrives as
   // an Inc unary node; a postfix `i++` is normalized to `update = i` with
   // updateOp Inc (no rhs); a compound `i += k` is `update = i` with updateOp
@@ -225,7 +340,10 @@ bool recognizeLoop(ForLoopIR* f, LoopDesc& d) {
     long long k = 1;
     if (f->updateRhs) {
       if (f->updateRhs->kind != NodeKind::Constant) return false;
-      k = static_cast<long long>(f->updateRhs->constVal);
+      const double raw = f->updateRhs->constVal;
+      if (!std::isfinite(raw) || raw < -kLongLongLimit || raw >= kLongLongLimit)
+        return false;
+      k = static_cast<long long>(raw);
     }
     bool down = f->updateOp == OpCode::Dec || f->updateOp == OpCode::Sub;
     step = down ? -k : k;
@@ -339,17 +457,32 @@ class CostAnalyzer {
     {
       std::unordered_map<std::string, long long> probe;
       for (const auto& d : _stack) {
-        auto s = evalConst(d.start, probe);
-        auto e = evalConst(d.bound, probe);
-        if (!s) s = 0;
-        if (!e) return 1;  // unresolvable (filtered by loopResolvable)
-        long long n = tripCount(*s, *e, d.step, d.inclusive);
-        if (n <= 0) return 0;
-        if (est > kMaxEnum / std::max(1LL, n)) {
+        std::optional<long long> s =
+            d.start ? evalConst(d.start, probe, /*exact=*/true)
+                    : std::optional<long long>(0);
+        auto e = evalConst(d.bound, probe, /*exact=*/true);
+        if (!s) {
+          markUnknownLoop();
+          return 1;
+        }
+        if (!e) {
+          // A recognized bound that still does not evaluate to an integer
+          // (dependent division, overflow) is a lower bound, not one
+          // iteration; the counter is what makes the approximation visible.
+          markUnknownLoop();
+          return 1;
+        }
+        auto n = tripCount(*s, *e, d.step, d.inclusive);
+        if (!n) {
+          markUnknownLoop();
+          return 1;
+        }
+        if (*n <= 0) return 0;
+        if (est > kMaxEnum / std::max(1LL, *n)) {
           overflow = true;
           break;
         }
-        est *= n;
+        est *= *n;
         probe[d.var] = *s;
       }
     }
@@ -388,16 +521,29 @@ class CostAnalyzer {
                           std::unordered_map<std::string, long long>& env) {
     if (i == _stack.size()) return 1;
     const LoopDesc& d = _stack[i];
-    auto s = evalConst(d.start, env);
-    auto e = evalConst(d.bound, env);
-    if (!s) s = 0;
-    if (!e) return 1;
+    std::optional<long long> s =
+        d.start ? evalConst(d.start, env, /*exact=*/true)
+                : std::optional<long long>(0);
+    auto e = evalConst(d.bound, env, /*exact=*/true);
+    if (!s) {
+      markUnknownLoop();
+      return 1;
+    }
+    if (!e) {
+      markUnknownLoop();
+      return 1;
+    }
     long long total = 0;
     for (long long v = *s; d.step > 0 ? (d.inclusive ? v <= *e : v < *e)
-                                      : (d.inclusive ? v >= *e : v > *e);
-         v += d.step) {
+                                      : (d.inclusive ? v >= *e : v > *e);) {
       env[d.var] = v;
       total += execCountEnum(i + 1, env);
+      if ((d.step > 0 && v > std::numeric_limits<long long>::max() - d.step) ||
+          (d.step < 0 && v < std::numeric_limits<long long>::min() - d.step)) {
+        markUnknownLoop();
+        break;
+      }
+      v += d.step;
     }
     return total;
   }

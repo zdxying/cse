@@ -94,6 +94,14 @@ traversal. Counted loops are recognized in both directions — ascending
 (`<`/`<=` with `++`/`+=k`) and descending (`>`/`>=` with `--`/`-=k`) — and the
 step sign must agree with the comparison direction.
 
+A start or bound is counted only when it resolves to a finite integer: `4.5`, a
+fractional start (`2.5`), or an expression that cannot be folded exactly
+(`9.0 / 2`, a non-integral cast) is rejected instead of being truncated. `1e16`
+is finite but exceeds the enumeration cap (`kMaxEnum`) and is also unresolved. An
+overflowing trip count (`hi - lo` beyond `long long`) is rejected too. Every
+rejected extent charges the body once per enclosing execution and increments
+`unknownLoops`.
+
 `execCount` returns the number of executions of the current loop context:
 
 * **Rectangular nests** take a fast path: when no loop extent references an
