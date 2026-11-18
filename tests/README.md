@@ -1,7 +1,8 @@
 # cse 测试集
 
 `make test` 先构建再运行 `tests/run_tests.sh`；`make sanitize` 在 ASan/UBSan
-下重建并跑同一脚本。所有生成物写入临时目录，源码树不被修改。
+下重建并跑同一脚本。UBSan 默认是 hard error（`-fno-sanitize-recover`），不会
+只打印 `runtime error` 后继续绿。所有生成物写入临时目录，源码树不被修改。
 
 ## 三层判据
 
@@ -35,6 +36,7 @@
 | `void_param` | `f(void)` 空参数表被误解析为参数 | `verify_void_param` (+`_safe`) | default / `-s` |
 | `incdec_safety` | `--x` 被当成 `-x`（自减被代数/重组 pass 抹掉） | `verify_incdec_safety` (+`_safe`) | default / `-s` |
 | `loop_bound` | 非整边界 `i<4.5` 被 `static_cast<int>` 截断、丢迭代 | `verify_loop_bound` (+`_safe`) | default / `-s` |
+| `loop_counter_kind` | 展开时计数器一律换成 int 常量（double 的 `4/i` 变整除、unsigned/size_t 回绕变负数）；`auto t = i` 丢类型；unsigned 与负常量比较翻转 | `verify_loop_counter_kind` (+`_safe`) | default / `-r` / `-s` |
 | `loop_unroll_semantics` | 复合算子丢失、load 被移过 store | `verify_loop_unroll_semantics` (+`_safe`) | default / `-s` |
 | `licm` | 保留循环中的不变量提升；`1/k`、循环内写、循环内局部变量不得提升 | `verify_licm` | default / `-s` / `-r` |
 | `value_prop_chain` | 平凡局部链内联后留下悬垂引用 | `verify_value_prop_chain` (+`_safe`) | default / `-s` |
@@ -49,6 +51,7 @@
 | `cleanup_chain_effects` | Cleanup 链式合并不得融合不纯的追加项，也不得融合与累加器别名的引用形参 | `verify_cleanup_chain_effects` (+`_safe`) | default / `-s` |
 | `fresh_names` | 生成名（`_cse_*`、`*__u*`、`*__s*`）不得与用户标识符撞名 | 孪生差分（`twin_run`） | — |
 | `shadow_global` | region 读而未声明的外部名不得与内部同名声明共用节点 | 孪生差分（`twin_run`） | — |
+| `external_names` | 生成名（`x__s`）不得与稍后才读到的外部名撞节点 | 孪生差分（`twin_run`） | — |
 | `speculation` | 守卫内的除法/越界读不得被提出条件之外（`k ? 1/k : 0` 不得在 `k == 0` 时求值） | 孪生差分（`twin_run`） | `-s` |
 | `numeric_kind` | 丢掉唯一的浮点操作数、或把浮点表达式换成整型常量，会静默改变 C++ 类型 | `verify_numeric_kind` (+`_safe`) | default / `-s` |
 | `purity_names` | 内建纯函数白名单只认限定名（用户自定义 `max` 的两次调用须各生效） | `verify_purity_names` + 形状检查 | default |
@@ -65,6 +68,7 @@
 | `ref_rebind` | 引用的 referent 被内联进绑定（`double& r = 0.5`，不合法）、经引用的读跨 referent 写被复用 | 孪生差分 | — |
 | `store_aware` | 跨语句重写不得越过 store（CSE/ValueProp） | `verify_store_aware` (+`_safe`) | `-s` |
 | `ref_alias` | `const T&` 参数与 `const T*` 一样可别名 | `verify_ref_alias` | `-s` |
+| `ref_typedef_alias` | 区域外 `using RealRef=double&;` / `RealPtr=double*;` 隐藏的别名；CSE/ValueProp/LICM/LoopUnroll/DCE 不得跨写复用、内联或删写 | `verify_alias_classes` | `-s` |
 | `recombine` | `-r` 的乘法因子分解 / 除法不得合并 / cast 身份 | `verify_recombine` | `-r` |
 | `pp_directives` | 预处理指令不得被丢弃（`#if 0` 体复活）；注释/字符串里的 `#` 不是指令 | `verify_pp_directives` + 形状检查 | — |
 | `long_chain` | 60 级定义链：pass 必须收敛到不动点，不得受固定轮数限制 | `verify_long_chain` + 形状检查（残留声明数、二次运行不变） | — |
@@ -84,9 +88,11 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 - **缺陷钉**（按夹具定制，见上表）：`#include "X.cpp.cse"`，比 `sf_`/`ref_` 的值。
   多数在 default 与 `-s` 两档各编译一次（`_safe` 变体，用 `-I` 指向该档输出目录）。
 - **扫描 oracle**（5 个）：遍历 `tests/fixtures/*.cpp`，逐区域判结构性质，不依赖具体缺陷。
-  幂等 oracle 在 conservative、aggressive 与 aggressive+recombine 三档运行；效果保持、
-  pass 契约与 IR 不变量在 default 与 recombine 两档运行（recombine 档把 `ExprRecombine`
-  纳入检查）；round-trip 不跑 pass，profile 无关。
+  幂等 oracle 跑 conservative、aggressive、aggressive+recombine 三档；效果保持与 IR 不变量
+  跑 aggressive 的 recombine=false/true；pass 契约跑 aggressive+recombine；round-trip 不跑
+  pass，profile 无关。每个 oracle 还断言非空与跳过上限（floor/cap：round-trip 271/11、
+  ir-idempotence 780/33、effect-preservation 260/11、ir-invariants 260/11；当前实测
+  295/11、852/33、284/11、284/11），全跳过或空输入都会失败。
 - **库级**：`verify_config`（`CSEConfig` 契约，CLI 够不到的开关）、`verify_builder_guards`
   （空语句槽位的 builder 守卫，parser 保证不可达）、`verify_counter_prop`（`CounterPropPass`
   的嵌套作用域 copy-in 种子、幂等与效果保持：CLI 不注入该 Pass，故直接驱动它；判别循环自写计数器
@@ -103,12 +109,29 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   都必须让两个节点 `sameContentAs` 为假**且** hash 相异——从宏里删掉一个字段，该 verifier 即红并点名该字段）、
   `verify_zero_product_activity`（零恒等式**是否真的触发**：值判据对"没做"是失明的，不折叠同样得到正确结果，
   故直接数优化后 IR 里的乘节点，并断言 `assumeFloatOperands` 关闭时整型字面量那条仍保留）、
-  `verify_cost`（成本口径本身：按引用次数计费而非唯一节点，在两者结果不同的形状上钉住）、
+  `verify_cost`（成本口径本身：按引用次数计费而非唯一节点；非整 start/bound、超枚举上限
+  与 trip-count 溢出都计入 `unknownLoops`）、
   `verify_pipeline_order`（默认管线的 stage 顺序契约：精确比对 pass 名，
   覆盖具名 stage 注入与 `allowFpReassoc` 对 `Reassociate`/`ExprRecombine` 的门控）、
   `verify_driver`（核心 region 驱动：不依赖插件即可完成 parse → pipeline → emit、
   stage 工厂按 module 调用、成本条目与函数对应、unsupported 透传、解析错误带
-  诊断 code、重复运行逐字节一致）、
+  诊断 code、重复运行逐字节一致；指令区域与混合顶层类别必须跳过）、
+  `verify_alias_classes`（区域外 typedef 的引用/指针别名：CSE/ValueProp/LICM/DCE 必须跨写失效）、
+  `verify_alias_scan`（文件级 typedef 扫描：同名冲突两种顺序、`T`/大小写、typedef 数组、
+  函数内 using、`#if 0`、模板别名都必须保守；by-value alias 仍可共享）、
+  `verify_type_classification`（`numericKindOfType`/`classifyDeclaredType` 的精确 token 分类，
+  `interval`/`intensity` 不得被判成整型，未知拼写按保守别名类处理）、
+  `verify_parse_depth`（512 层上限覆盖一元、赋值链、嵌套块与无花括号 if；500 层括号
+  可解析、520 层报 `CSE-PARSE-DEPTH`，而不是崩溃）、
+  `verify_assign_expression`（值位置赋值表达式必须被 `CSE-BUILD-ASSIGN-EXPR` 拒绝并透传，
+  文件驱动计为 unsupported、退出 0；语句级赋值/元素 store/变量 for-update 仍正常）、
+  `verify_if_condition_guard`（顶层 if 条件属于守卫上下文；`10/k` 不得被无条件提前，
+  纯条件仍可共享）、
+  `verify_loop_counter_kind`（double/float/unsigned/size_t 计数器的算术保持声明类型，
+  `auto t = i` 保持推导类型；unsigned 与负常量比较时保留循环）、
+  `verify_lattice_resolve`（插件级 D2Q9/D3Q19 常量表与 `vectorLocalName`，无需 FreeLB checkout）、
+  `verify_csegen`（未知 `--lattice`、namespace 区域、using-only 区域、未建模顶层、零特化
+  必须失败且不写文件；coverage 计数须等于实际特化数）、
   `verify_licm`（不变量提升的安全门：深纯 + 无副作用 + 可投机 + 不读循环内写/声明名；
   直接驱动 `LICMPass`，并检查幂等、效果保持与 `crossesStatements` 声明）。
 - **词法**：`verify_lexer`（token 普查；另以 `static_assert` 钉住 `Lexer`/`Parser` 不得由临时量构造——
@@ -142,21 +165,27 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
    CleanupPass 链及 `-s` 保守性、嵌套清理、链式效果保序、`break`/`continue` 保留、
    循环计数器逃逸、限定名纯度白名单、`<`/`>` 解析后仍优化、预处理指令保真、
    长链收敛（残留声明数为 0 且二次运行输出不变）、效果保序、重命名后 kind 仍在。
-3. 深度与错误隔离：表达式嵌套上限（超限区域透传、`CSE-PARSE-DEPTH`、退出 3）；
+3. 深度与错误隔离：表达式/语句嵌套上限（一元、赋值链、嵌套块、无花括号 if；超限区域透传、
+   `CSE-PARSE-DEPTH`、退出 3）；
    `error containment`：一个区域失败不得拖垮整文件（退出 2），全部失败退出 3 且仍产出。
 4. 数值校验器（default + `-s` + `-r`），含预处理指令区域的双档验证。
-5. 库级：config 契约、pipeline 顺序契约、LICM 安全门、counter-prop 嵌套作用域/幂等/效果、
-   builder 守卫、零恒等式触发面、成本口径规则、写集形状、纯度问题、调用分类、预处理指令提取、
-   节点身份表。
+5. 库级：config 契约、pipeline 顺序契约、driver 契约、LICM 安全门、counter-prop
+   嵌套作用域/幂等/效果、builder 守卫、零恒等式触发面、成本口径规则、写集形状、纯度问题、
+   调用分类、预处理指令提取、节点身份表、别名类/类型分类、解析深度、赋值表达式拒绝、
+   if 条件守卫、循环计数器 kind、lattice 解析与 csegen fail-fast。
 6. 扫描 oracle：round-trip / 幂等 / 效果保持 / pass 契约 / IR 不变量（含 `bin/cse --verify`）；
-   后四者在 conservative/aggressive/recombine 三档运行。
-7. 词法普查、区域覆盖上报、outcome 契约、marker 鲁棒性、token 边界、孪生差分。
+   幂等跑三档，效果保持/IR 不变量跑 aggressive 的两种 recombine 设置，pass 契约跑
+   aggressive+recombine；每个 oracle 都有非空与跳过上限。
+7. 词法普查、区域覆盖上报、outcome 契约、marker 鲁棒性、token 边界、孪生差分；
+   孪生/模糊框架断言每个 `ref_` 函数体与输入逐字节相同，避免比较两个都被优化的函数。
 8. 生成式差分模糊（`-s`，种子默认 1..32）：按种子生成程序 → 优化 → 编译 → 孪生逐位比对，
    并断言多数种子确实被优化；随后检查文法仍生成各类形状。
 9. 生成物可编译（每个夹具过 `g++ -fsyntax-only`，`features` / `cost_nested` 显式豁免）；
-   `StmtIRKind` switch 穷举检查；源码分层检查（层间边按允许表判定，`src/` 不得 include `plugins/`）。
+   `StmtIRKind` switch 穷举检查；源码分层检查（层间边按允许表判定，`src/` 不得 include `plugins/`）；
+   公共/内部头与 umbrella 检查；跨进程确定性（全部夹具两进程逐字节比较）与 `--json` 解析检查。
 10. `csegen` 冒烟（`tests/csegen/*.h` → `.ur.h`，覆盖率 0 skip）、自赋值守卫、
-    指令区域拒绝、`--cost` 报告。
+    指令区域拒绝、未知 lattice/零特化/namespace 失败且不写文件、特化计数与实际
+    发射一致、lattice resolver 表、`--cost` 报告。
 11. FreeLB（可选，需 checkout）：lattice 漂移守卫 + `.ur.h` 校验。
 
 ## 构建产物边界

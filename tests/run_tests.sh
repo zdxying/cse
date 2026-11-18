@@ -8,7 +8,9 @@
 #                       up under a specific one. Each stage writes into its own
 #                       subdirectory so the generated headers stay separate.
 #  2. numerical       : compile/run the verifiers against freshly generated
-#                       output, plus the library-level CSEConfig contract test
+#                       output, the library-level CSEConfig contract test, the
+#                       twin differential/fuzz, and the cross-process
+#                       determinism + --json contract checks
 #  3. csegen          : generate tests/csegen/*.h fragments and sanity-check
 #                       that representative specializations were emitted
 #  4. FreeLB (opt.)   : if a FreeLB checkout is available (FREELB=... or
@@ -191,31 +193,31 @@ cost_stage() {
 # unique-node values.
 cost_stage "default" "" default \
   basic_cse=10 features=51 namespace_case=4 equilibrium_d3q19=84 \
-  safety_cases=21 parens=19 mixed_ops=8 write_visibility=12 \
-  effect_duplication=13 frontend_forms=16 comment_braces=4 dead_store_effects=3 constant_edges=6 void_param=4 incdec_safety=12 loop_bound=8 \
+  safety_cases=21 parens=21 mixed_ops=8 write_visibility=12 \
+  effect_duplication=13 frontend_forms=16 comment_braces=4 dead_store_effects=3 constant_edges=6 void_param=4 incdec_safety=12 loop_bound=2 \
   loop_unroll_semantics=12 value_prop_chain=6 cleanup_store_index=5 cost_nested=355 cost_descending=35 \
-  ref_param_store=9 loop_unroll_inline=39 struct_region=2 region_toplevel=3 semantics_fixes=77 \
+  ref_param_store=9 loop_unroll_inline=39 struct_region=2 region_toplevel=3 semantics_fixes=73 \
   chained_accum=3 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=14 cleanup_chain_effects=8 loop_unroll_chain=42 purity_names=2 \
-  zero_product_kind=5 licm=1105
+  zero_product_kind=5 licm=1105 loop_counter_kind=38
 # `pp_directives` is deliberately absent from this table: every one of its
 # regions is passed through unchanged, so it has no post-pass FLOP count to pin
 # (it reports 0 -> 0). Its oracle is `verify_pp_directives` plus the shape
 # checks in "preprocessor directives" below.
 cost_stage "-r" "-r" r \
-  recombine=24 semantics_fixes=77 effect_order=10 licm=1105
+  recombine=24 semantics_fixes=73 effect_order=10 licm=1105 loop_counter_kind=38
 
 # Several defects only appear once the aggressive passes are off, so the
 # conservative profile needs its own stage.
 cost_stage "-s" "-s" s \
-  parens=19 store_aware=21 float_identities=8 exact_identities=6 mixed_ops=8 \
+  parens=21 store_aware=21 float_identities=8 exact_identities=6 mixed_ops=8 \
   write_visibility=12 effect_duplication=13 frontend_forms=16 comment_braces=4 \
-  dead_store_effects=3 constant_edges=6 void_param=4 incdec_safety=12 loop_bound=8 ref_alias=1 \
+  dead_store_effects=3 constant_edges=6 void_param=4 incdec_safety=12 loop_bound=2 ref_alias=1 \
   loop_unroll_semantics=12 value_prop_chain=6 cleanup_store_index=5 \
-  ref_param_store=9 loop_unroll_inline=40 struct_region=2 region_toplevel=3 semantics_fixes=76 \
+  ref_param_store=9 loop_unroll_inline=40 struct_region=2 region_toplevel=3 semantics_fixes=72 \
   chained_accum=5 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=16 cleanup_chain_effects=8 loop_unroll_chain=22 speculation=8 loop_escape=15 dce_nested=5 \
-  zero_product_kind=12 licm=1007
+  zero_product_kind=12 licm=1007 loop_counter_kind=39
 
 # The `a*x +/- a` rewrites do not change the FLOP count, so the pinned totals
 # above cannot detect their loss; check the generated shape directly.
@@ -883,7 +885,11 @@ for prof in default s; do
     { echo "FAIL  [$prof] a store through a dereference was lost" >&2; fg_fail=1; }
 done
 # The optimized count must be all six regions (a skipped region is the old bug).
-cov=$(./bin/cse "$FIXTURES/frontend_gaps.cpp" 2>&1 | grep -oE '[0-9]+ optimized' | head -1 | grep -oE '[0-9]+')
+# Run on a copy like every other stage: bin/cse writes <input>.cse next to the
+# input, and the source tree must stay untouched.
+cp "$FIXTURES/frontend_gaps.cpp" "$WORK/frontend_gaps_cov.cpp"
+cov=$("$CSE" "$WORK/frontend_gaps_cov.cpp" 2>&1 |
+      grep -oE '[0-9]+ optimized' | head -1 | grep -oE '[0-9]+')
 [[ "$cov" == 14 ]] || { echo "FAIL  only $cov/14 regions optimized (a frontend gap reappeared)" >&2; fg_fail=1; }
 (( fg_fail == 0 )) || exit 1
 echo "ok    size_t/static-inline/shift/deref regions parse AND optimize"
@@ -951,6 +957,7 @@ run_verifier_for verify_constant_edges.cpp "ALL CONSTANT-EDGE CHECKS PASSED" def
 run_verifier_for verify_void_param.cpp "ALL VOID-PARAM CHECKS PASSED" default
 run_verifier_for verify_incdec_safety.cpp "ALL INCDEC-SAFETY CHECKS PASSED" default
 run_verifier_for verify_loop_bound.cpp "ALL LOOP-BOUND CHECKS PASSED" default
+run_verifier_for verify_loop_counter_kind.cpp "ALL LOOP-COUNTER-KIND CHECKS PASSED" default
 # The descending/stepped loop-cost fixture: its loops survive verbatim, so only
 # a value oracle (not the FLOP pin alone) can catch a future pass that rewrites
 # or collapses them.
@@ -968,7 +975,26 @@ run_verifier_for verify_constant_edges.cpp "ALL CONSTANT-EDGE CHECKS PASSED" s
 run_verifier_for verify_void_param.cpp "ALL VOID-PARAM CHECKS PASSED" s
 run_verifier_for verify_incdec_safety.cpp "ALL INCDEC-SAFETY CHECKS PASSED" s
 run_verifier_for verify_loop_bound.cpp "ALL LOOP-BOUND CHECKS PASSED" s
+run_verifier_for verify_loop_counter_kind.cpp "ALL LOOP-COUNTER-KIND CHECKS PASSED" s
 run_verifier_for verify_ref_alias.cpp "ALL REF-ALIAS CHECKS PASSED" s ref_alias
+cp "$FIXTURES/ref_typedef_alias.cpp" "$WORK/s/ref_typedef_alias.cpp"
+# If a region were skipped, the optimized file would be the passthrough source
+# and sf_ would equal ref_, making the value differential vacuous.
+if ! "$CSE" -s "$WORK/s/ref_typedef_alias.cpp" >/dev/null 2>"$WORK/alias_classes.err"; then
+  echo "FAIL  alias_classes fixture was not optimized" >&2
+  cat "$WORK/alias_classes.err" >&2
+  exit 1
+fi
+grep -q "0 skipped-unreadable" "$WORK/alias_classes.err" || {
+  echo "FAIL  alias_classes fixture skipped a region" >&2
+  cat "$WORK/alias_classes.err" >&2
+  exit 1
+}
+run_verifier_for verify_alias_classes.cpp "ALL ALIAS-CLASS CHECKS PASSED" s
+"$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
+  "$VERIFY/verify_alias_scan.cpp" "$ROOT/bin/libcse.a" -o "$WORK/v_alias_scan"
+"$WORK/v_alias_scan" | grep -q "ALL ALIAS-SCAN CHECKS PASSED"
+echo "ok    alias scan (namespace-conflicting typedefs)"
 # These identities are only licensed by the default profile, so the conservative
 # output is what can be checked numerically.
 run_verifier_for verify_float_identities.cpp "ALL FLOAT-IDENTITY CHECKS PASSED" s float_identities
@@ -1058,6 +1084,17 @@ echo "=== driver contract ==="
   "$VERIFY/verify_driver.cpp" "$ROOT/bin/libcse.a" -o "$WORK/v_driver"
 "$WORK/v_driver" | grep -q "ALL DRIVER CHECKS PASSED"
 echo "ok    region driver"
+
+# The semantic-safety contracts are library-level: classifiers, parser depth,
+# assignment-expression rejection, and the top-level if-condition guard.
+for pair in   "verify_type_classification:ALL TYPE-CLASSIFICATION CHECKS PASSED"   "verify_parse_depth:ALL PARSE-DEPTH CHECKS PASSED"   "verify_assign_expression:ALL ASSIGN-EXPRESSION CHECKS PASSED"   "verify_if_condition_guard:ALL IF-CONDITION-GUARD CHECKS PASSED"; do
+  src="${pair%%:*}"
+  banner="${pair#*:}"
+  "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
+    "$VERIFY/$src.cpp" "$ROOT/bin/libcse.a" -o "$WORK/$src"
+  "$WORK/$src" | grep -q "$banner"
+  echo "ok    $src"
+done
 
 # --generic starts from plain CSEConfig: no FreeLB token filter, no vector
 # hooks, no lattice pass. The discriminator is an identity the FreeLB profile
@@ -1196,6 +1233,38 @@ echo "=== node identity table ==="
 "$WORK/v_node_id" | grep -q "ALL NODE-IDENTITY CHECKS PASSED"
 echo "ok    node identity table"
 
+# assert_sweep <output> <label> <min-counted> <max-skipped>
+#   The sweep oracles print "<label>: N <unit> (S skipped, F failed)". sweep.h
+#   now rejects an empty sweep, but a floor on N also catches a fixture list or
+#   region set that shrank (a renamed fixture, an extractor regression), and a
+#   cap on S catches an oracle that started skipping regions it used to judge.
+#   The floors are lower bounds, so adding fixtures keeps them valid; the skip
+#   cap is the current count and must be raised deliberately for a new
+#   unmodelled region.
+assert_sweep() {
+  local out="$1" label="$2" min="$3" maxskip="$4" line n s
+  line="$(grep -m1 -E "^${label}: " <<<"$out" || true)"
+  if [[ -z "$line" ]]; then
+    echo "FAIL  $label: no summary line (the oracle swept nothing)" >&2
+    return 1
+  fi
+  n="$(sed -E "s/^${label}: ([0-9]+) .*/\1/" <<<"$line")"
+  s="$(sed -E "s/^${label}: [0-9]+ [^ ]+ \(([0-9]+) skipped,.*/\1/" <<<"$line")"
+  if [[ ! "$n" =~ ^[0-9]+$ || ! "$s" =~ ^[0-9]+$ ]]; then
+    echo "FAIL  $label: malformed summary '$line'" >&2
+    return 1
+  fi
+  if (( n < min )); then
+    echo "FAIL  $label: only $n counted, floor is $min (a fixture or region was lost)" >&2
+    return 1
+  fi
+  if (( s > maxskip )); then
+    echo "FAIL  $label: $s skipped, cap is $maxskip (an oracle lost regions)" >&2
+    return 1
+  fi
+  echo "ok    $label: $n counted, $s skipped (floor $min, skip cap $maxskip)"
+}
+
 # ---------------------------------------------------------------------------
 # 2c. round-trip fidelity oracle (frontend <-> backend text boundary)
 #     For every //@cse region: parse -> build IR -> codegen -> parse -> build
@@ -1207,9 +1276,10 @@ echo "ok    node identity table"
 echo "=== round-trip fidelity ==="
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" "$VERIFY/verify_roundtrip.cpp" \
   "$ROOT/bin/libcse.a" -o "$WORK/v_roundtrip"
-rt_out="$("$WORK/v_roundtrip" "$FIXTURES"/*.cpp || true)"
+rt_rc=0
+rt_out="$("$WORK/v_roundtrip" "$FIXTURES"/*.cpp)" || rt_rc=$?
 echo "$rt_out" | tail -1
-if echo "$rt_out" | tail -1 | grep -q ", 0 failed)"; then
+if [[ "$rt_rc" -eq 0 ]] && assert_sweep "$rt_out" round-trip 271 11; then
   echo "ok    round-trip (emitted text re-parses to the same IR)"
 else
   echo "FAIL  round-trip: emitted text does not re-parse to the same IR" >&2
@@ -1230,9 +1300,10 @@ fi
 echo "=== pass idempotence ==="
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
   "$VERIFY/verify_ir_idempotence.cpp" "$ROOT/bin/libcse.a" -o "$WORK/v_idem"
-idem_out="$("$WORK/v_idem" "$FIXTURES"/*.cpp || true)"
+idem_rc=0
+idem_out="$("$WORK/v_idem" "$FIXTURES"/*.cpp)" || idem_rc=$?
 echo "$idem_out" | tail -1
-if echo "$idem_out" | tail -1 | grep -q ", 0 failed)"; then
+if [[ "$idem_rc" -eq 0 ]] && assert_sweep "$idem_out" ir-idempotence 780 33; then
   echo "ok    pass idempotence (each pass is a projection)"
 else
   echo "FAIL  pass idempotence: a pass changed its own output" >&2
@@ -1252,10 +1323,11 @@ fi
 echo "=== effect preservation ==="
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
   "$VERIFY/verify_effect_preservation.cpp" "$ROOT/bin/libcse.a" -o "$WORK/v_eff"
-eff_out="$("$WORK/v_eff" "$FIXTURES"/*.cpp || true)"
+eff_rc=0
+eff_out="$("$WORK/v_eff" "$FIXTURES"/*.cpp)" || eff_rc=$?
 echo "$eff_out" | tail -1
-if echo "$eff_out" | tail -1 | grep -q ", 0 failed)" &&
-   ! echo "$eff_out" | grep -q "FAIL"; then
+if [[ "$eff_rc" -eq 0 ]] && assert_sweep "$eff_out" effect-preservation 260 11 &&
+   ! grep -q "FAIL" <<<"$eff_out"; then
   echo "ok    effect preservation (no pass drops or duplicates an effect)"
 else
   echo "FAIL  effect preservation: a pass changed the effect multiset" >&2
@@ -1273,12 +1345,20 @@ fi
 echo "=== pass contracts ==="
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
   "$VERIFY/verify_pass_contracts.cpp" "$ROOT/bin/libcse.a" -o "$WORK/v_pc"
-pc_out="$("$WORK/v_pc" "$FIXTURES"/*.cpp || true)"
+pc_rc=0
+pc_out="$("$WORK/v_pc" "$FIXTURES"/*.cpp)" || pc_rc=$?
 echo "$pc_out"
-if echo "$pc_out" | tail -1 | grep -q "OK"; then
+# The verifier owns the per-pass "changed something" check; this floor keeps the
+# sweep behind it from going vacuous (fewer passes than the pipeline wires in,
+# or too few functions for any of them to fire).
+pc_passes="$(grep -c " functions changed" <<<"$pc_out" || true)"
+pc_funcs="$(grep -oE '/[0-9]+ functions changed' <<<"$pc_out" | tr -dc '0-9\n' |
+            sort -n | tail -1 || true)"
+if [[ "$pc_rc" -eq 0 ]] && (( ${pc_passes:-0} >= 10 )) &&
+   (( ${pc_funcs:-0} >= 200 )) && grep -qx "pass-contracts: OK" <<<"$pc_out"; then
   echo "ok    every pass fires; effect contracts as declared"
 else
-  echo "FAIL  a pass contract was broken" >&2
+  echo "FAIL  a pass contract was broken (rc=$pc_rc, ${pc_passes:-0} passes, ${pc_funcs:-0} functions max)" >&2
   exit 1
 fi
 
@@ -1293,9 +1373,12 @@ fi
 echo "=== IR invariant gate ==="
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
   "$VERIFY/verify_ir_invariants.cpp" "$ROOT/bin/libcse.a" -o "$WORK/v_ii"
-ii_out="$("$WORK/v_ii" "$FIXTURES"/*.cpp || true)"
+ii_rc=0
+ii_out="$("$WORK/v_ii" "$FIXTURES"/*.cpp)" || ii_rc=$?
+echo "$ii_out" | grep -E '^ir-invariants: ' || true
 echo "$ii_out" | tail -1
-if ! echo "$ii_out" | tail -1 | grep -q "IR-INVARIANTS OK"; then
+if [[ "$ii_rc" -ne 0 ]] || ! assert_sweep "$ii_out" ir-invariants 260 11 ||
+   ! grep -qx "IR-INVARIANTS OK" <<<"$ii_out"; then
   echo "FAIL  an IR invariant was violated" >&2
   echo "$ii_out" | grep -A20 '^FAIL' | head -60 >&2 || true
   exit 1
@@ -1308,13 +1391,16 @@ for f in "$FIXTURES"/*.cpp; do
   "$CSE" --verify "$WORK/verify/$(basename "$f")" >/dev/null 2>&1
   rc=$?
   set -e
-  if [[ "$rc" -eq 4 ]]; then
-    echo "FAIL  --verify reported an invariant violation for $(basename "$f")" >&2
+  # The driver's contract is exit 0 on a clean --verify run; 2/3 mean a region
+  # was unreadable and therefore never verified, and 4 means a violation. Only
+  # checking for 4 let a silently degraded read (or any other nonzero) pass.
+  if [[ "$rc" -ne 0 ]]; then
+    echo "FAIL  --verify exited $rc for $(basename "$f") (want 0)" >&2
     vfail=1
   fi
 done
 (( vfail == 0 )) || exit 1
-echo "ok    IR invariants hold; bin/cse --verify never exits 4 on a fixture"
+echo "ok    IR invariants hold; bin/cse --verify exits 0 on every fixture"
 
 # ---------------------------------------------------------------------------
 # 2d. lexer token census: no byte is silently dropped, multi-char operators lex
@@ -1447,8 +1533,17 @@ twin_run() {
   mkdir -p "$WORK/twin"
   cp "$fx" "$WORK/twin/$base.cpp"
   "$CSE" -s "$WORK/twin/$base.cpp" >/dev/null 2>&1 || true
-  python3 "$VERIFY/gen_twin_main.py" "$WORK/twin/$base.cpp.cse" \
-    "$WORK/twin/${base}_main.cpp" 2>/dev/null
+  # Pass the original source too: the generator asserts every ref_ body in the
+  # optimized output is byte-identical to its input. A marker that swallowed the
+  # reference would otherwise compare two optimized twins and stay green.
+  local gen_err="$WORK/twin/${base}_main.gen.err"
+  if ! python3 "$VERIFY/gen_twin_main.py" "$WORK/twin/$base.cpp.cse" \
+       "$WORK/twin/${base}_main.cpp" "$WORK/twin/$base.cpp" \
+       >/dev/null 2>"$gen_err"; then
+    printf 'twin_run: the ref_ guard rejected %s\n' "$base"
+    sed 's/^/      /' "$gen_err" >&2
+    return 3
+  fi
   # Bit-exact comparison, so the *compiler* must not be free to change the
   # result: `-ffp-contract=off -fno-fast-math` forbid FMA contraction and other
   # fast-math latitude. Without them, an unrolled straight-line twin and the
@@ -1471,6 +1566,36 @@ twin_run() {
   printf '%s\n' "$out"
 }
 
+# The guard itself must have teeth: mutate a ref_ body in an otherwise clean
+# optimized file and require the generator to reject it. Without this probe a
+# broken body extractor would make every later twin run vacuously pass.
+echo "=== twin ref_ guard self-test ==="
+cp "$FIXTURES/semantics_fixes.cpp" "$WORK/tamper.cpp"
+"$CSE" -s "$WORK/tamper.cpp" >/dev/null 2>&1 || true
+python3 - "$WORK/tamper.cpp.cse" <<'PYEOF'
+import re
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+m = re.search(r"(?m)^\s*double\s+ref_\w+\s*\([^)]*\)\s*\{", text)
+if not m:
+    raise SystemExit("self-test: no ref_ function in the optimized fixture")
+open(path, "w", encoding="utf-8").write(
+    text[:m.end()] + "\n  // tampered\n" + text[m.end():])
+PYEOF
+if python3 "$VERIFY/gen_twin_main.py" "$WORK/tamper.cpp.cse" \
+     "$WORK/tamper_main.cpp" "$WORK/tamper.cpp" >/dev/null 2>"$WORK/tamper.err"; then
+  echo "FAIL  the ref_ guard accepted a modified reference body" >&2
+  exit 1
+fi
+if ! grep -q "ref_ body changed" "$WORK/tamper.err"; then
+  echo "FAIL  the ref_ guard failed without naming the modified body" >&2
+  sed 's/^/      /' "$WORK/tamper.err" >&2
+  exit 1
+fi
+echo "ok    a modified ref_ body is rejected"
+
 if out="$(twin_run "$FIXTURES/semantics_fixes.cpp" 22)"; then
   echo "ok    semantics_fixes twin diff ($(echo "$out" | tail -1))"
 else
@@ -1486,6 +1611,16 @@ if out="$(twin_run "$VERIFY/twins/ref_write.cpp" 5)"; then
   echo "ok    ref_write twin diff ($(echo "$out" | tail -1))"
 else
   echo "FAIL  ref_write twin diff (a reference-local write did not invalidate its referent)" >&2
+  echo "$out" >&2
+  exit 1
+fi
+
+# A generated name (`x__s`) must not collide with an external name that is only
+# read later in the body.
+if out="$(twin_run "$FIXTURES/external_names.cpp" 2)"; then
+  echo "ok    external_names twin diff ($(echo "$out" | tail -1))"
+else
+  echo "FAIL  external_names twin diff (a generated name collided with an external name)" >&2
   echo "$out" >&2
   exit 1
 fi
@@ -1653,8 +1788,14 @@ for ((seed = 1; seed <= FUZZ_SEEDS; seed++)); do
     fuzz_fail=1
     continue
   fi
-  python3 "$VERIFY/gen_twin_main.py" "$gen.cse" "$WORK/fuzz_${seed}_main.cpp" \
-    2>/dev/null
+  if ! python3 "$VERIFY/gen_twin_main.py" "$gen.cse" \
+       "$WORK/fuzz_${seed}_main.cpp" "$gen" \
+       2>"$WORK/fuzz_$seed.gen.err"; then
+    echo "FAIL  fuzz seed $seed: the ref_ guard rejected the twin" >&2
+    sed 's/^/      /' "$WORK/fuzz_$seed.gen.err" | head -3 >&2
+    fuzz_fail=1
+    continue
+  fi
   # Same strict-FP flags as twin_run: this is a bit-exact comparison too.
   if ! "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -ffp-contract=off -fno-fast-math \
        "$WORK/fuzz_${seed}_main.cpp" -o "$WORK/fuzz_$seed" 2>/dev/null; then
@@ -1781,6 +1922,75 @@ fi
 echo "ok    public API surface (umbrella + standalone headers)"
 
 # ---------------------------------------------------------------------------
+# 2l. cross-process determinism and the --json contract.
+#
+#     Naming and pass ordering must not depend on process state (an unordered_map
+#     iteration order, a hash seed, an address). Two separate processes are given
+#     the same fixture in separate directories; their output files must be
+#     byte-identical. Both the default and the recombination profile run, since
+#     Reassociate sorts by frequency and ExprRecombine has its own tie-breaking.
+#
+#     --json is consumed by other tools: parse it as JSON and check the fields
+#     and the arithmetic between them, rather than grepping for a key name.
+# ---------------------------------------------------------------------------
+echo "=== cross-process determinism ==="
+det_fail=0
+for prof in default recombine; do
+  flags=""
+  [[ "$prof" == recombine ]] && flags="-r"
+  mkdir -p "$WORK/det/$prof/a" "$WORK/det/$prof/b"
+  for f in "$FIXTURES"/*.cpp; do
+    base="$(basename "$f")"
+    cp "$f" "$WORK/det/$prof/a/$base"
+    cp "$f" "$WORK/det/$prof/b/$base"
+    rc_a=0
+    rc_b=0
+    # shellcheck disable=SC2086
+    LC_ALL=C "$CSE" $flags "$WORK/det/$prof/a/$base" >/dev/null 2>&1 || rc_a=$?
+    # shellcheck disable=SC2086
+    LC_ALL=C "$CSE" $flags "$WORK/det/$prof/b/$base" >/dev/null 2>&1 || rc_b=$?
+    if [[ "$rc_a" -ne "$rc_b" ]]; then
+      echo "FAIL  [$prof] $base: exit codes differ ($rc_a vs $rc_b)" >&2
+      det_fail=1
+    elif ! cmp -s "$WORK/det/$prof/a/$base.cse" \
+                  "$WORK/det/$prof/b/$base.cse"; then
+      echo "FAIL  [$prof] $base: two processes produced different output" >&2
+      det_fail=1
+    fi
+  done
+done
+(( det_fail == 0 )) || exit 1
+echo "ok    every fixture is byte-identical across two processes (default, -r)"
+
+echo "=== --json parse smoke ==="
+cp "$FIXTURES/basic_cse.cpp" "$WORK/json.cpp"
+"$CSE" "$WORK/json.cpp" -c --json >"$WORK/json.out" 2>"$WORK/json.err"
+python3 - "$WORK/json.out" <<'PYEOF'
+import json
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+start = text.find("{")
+if start < 0:
+    raise SystemExit("--json wrote no JSON object to stdout")
+doc = json.loads(text[start:])
+for side in ("before", "after"):
+    if side not in doc or not isinstance(doc[side], dict):
+        raise SystemExit(f"missing object '{side}'")
+    for key in ("flops", "vectorOps", "memOps", "nodes", "stmts", "vars",
+                "unknownLoops", "unmodeledCalls"):
+        value = doc[side].get(key)
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise SystemExit(f"{side}.{key} is not an integer: {value!r}")
+if doc.get("skipped") != 0:
+    raise SystemExit(f"basic_cse should skip nothing, got {doc.get('skipped')!r}")
+saved = doc.get("saved", {})
+if saved.get("flops") != doc["before"]["flops"] - doc["after"]["flops"]:
+    raise SystemExit("saved.flops does not equal before.flops - after.flops")
+PYEOF
+echo "ok    -c --json is parseable and self-consistent"
+
+# ---------------------------------------------------------------------------
 # 3. csegen smoke
 # ---------------------------------------------------------------------------
 echo "=== csegen smoke ==="
@@ -1866,6 +2076,22 @@ if ! grep -q "preprocessor directive in a //@cse region" "$WORK/dirgen.err"; the
 fi
 (( dirgen_fail == 0 )) || exit 1
 echo "ok    csegen refuses to specialize a directive region"
+
+# Plugin-level contracts: the lattice tables and vector local naming, and the
+# fail-fast/coverage rules that keep an empty generation from looking successful.
+"$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" -I"$ROOT/plugins/freelb" \
+  "$VERIFY/verify_lattice_resolve.cpp" \
+  "$ROOT/bin/libcse_freelb.a" "$ROOT/bin/libcse.a" -o "$WORK/v_lattice_resolve"
+"$WORK/v_lattice_resolve" | grep -q "ALL LATTICE-RESOLVE CHECKS PASSED"
+echo "ok    lattice resolver (D2Q9/D3Q19 tables, vectorLocalName)"
+
+mkdir -p "$WORK/csegen_verify"
+"$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" -I"$ROOT/plugins/freelb" \
+  "$VERIFY/verify_csegen.cpp" \
+  "$ROOT/bin/libcse_freelb.a" "$ROOT/bin/libcse.a" -o "$WORK/v_csegen"
+"$WORK/v_csegen" "$CSEGEN_DIR/force.h" "$WORK/csegen_verify" \
+  | grep -q "ALL CSEGEN CHECKS PASSED"
+echo "ok    csegen fail-fast + coverage contract"
 
 # --cost measures the emitted pipeline and must report a total.
 "$CSEGEN" --cost --lattice D3Q19 "$CSEGEN_DIR/moment.h" "$WORK/moment_cost.ur.h" \
