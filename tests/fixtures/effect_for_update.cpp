@@ -26,7 +26,6 @@ double sf_effect_for_update(double g, double n) {
   }
   return s + g + n;
 }
-//@cse
 double ref_effect_for_update(double g, double n) {
   double s = 0.0;
   int i = 0;

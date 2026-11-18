@@ -6,11 +6,17 @@ unmarked `ref_X(...)` that has an identical body. Optimizing the marked region
 and leaving the twin alone puts the two implementations in the same translation
 unit, so a generated `main` can call both on the same inputs and compare.
 
-    gen_twin_main.py <optimized.cse> <out.cpp>
+    gen_twin_main.py <optimized.cse> <out.cpp> [original.cpp]
 
 The generated program includes <optimized.cse>, calls each comparable pair over a
 seeded random stream plus a set of edge values, and compares return values. It
 prints `TWIN-DIFF PASSED` / `TWIN-DIFF FAILED` / `TWIN-DIFF SKIPPED (no pairs)`.
+
+When <original.cpp> is given, the generator first asserts that every `ref_`
+function body in the optimized text is byte-identical to the same function in
+the original. Without this, an over-broad `//@cse` marker (or a region-extractor
+regression) would optimize the reference too, and the differential would compare
+two optimized implementations -- it would keep passing while its control vanished.
 
 Only pairs whose parameters and return type are scalar (double/float/int/
 unsigned) are exercised; anything involving pointers, arrays, references or
@@ -55,6 +61,84 @@ def parse_functions(text):
     return funcs
 
 
+def _match_brace(text, open_idx):
+    """Index one past the brace matching text[open_idx], or -1.
+
+    Skips // and /* */ comments and string/character literals so a brace inside
+    either does not move the function boundary.
+    """
+    depth = 0
+    i = open_idx
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if c in ('"', "'"):
+            quote = c
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+def function_spans(text):
+    """name -> exact source text from the signature line through the closing brace."""
+    spans = {}
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        m = SIG_RE.match(line)
+        if m:
+            end = _match_brace(text, offset + m.end() - 1)
+            if end > 0:
+                spans[m.group("name")] = text[offset:end]
+        offset += len(line)
+    return spans
+
+
+def assert_refs_unchanged(original, optimized):
+    """Every ref_ body must be byte-identical before and after optimization."""
+    want = function_spans(original)
+    got = function_spans(optimized)
+    refs = [name for name in want if name.startswith("ref_")]
+    errors = []
+    for name in refs:
+        if name not in got:
+            errors.append(f"ref_ function {name} disappeared from the output")
+        elif got[name] != want[name]:
+            errors.append(f"ref_ body changed: {name}")
+    if errors:
+        for err in errors:
+            sys.stderr.write(f"gen_twin_main: FAIL {err}\n")
+        sys.stderr.write(
+            "gen_twin_main: a ref_ twin was optimized; check the //@cse markers\n")
+        return False
+    if not refs:
+        sys.stderr.write(
+            "gen_twin_main: note: no ref_ functions in the original input\n")
+    return True
+
+
 def is_scalar(t):
     return t in SCALAR
 
@@ -86,11 +170,16 @@ def gen_call(name, params, indent):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.stderr.write("usage: gen_twin_main.py <optimized.cse> <out.cpp>\n")
+    if len(sys.argv) not in (3, 4):
+        sys.stderr.write(
+            "usage: gen_twin_main.py <optimized.cse> <out.cpp> [original.cpp]\n")
         return 2
     cse_path, out_path = sys.argv[1], sys.argv[2]
     text = open(cse_path, encoding="utf-8", errors="replace").read()
+    if len(sys.argv) == 4:
+        original = open(sys.argv[3], encoding="utf-8", errors="replace").read()
+        if not assert_refs_unchanged(original, text):
+            return 1
     funcs = parse_functions(text)
 
     pairs = []

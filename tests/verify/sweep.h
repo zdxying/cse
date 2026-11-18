@@ -65,7 +65,8 @@ enum class Result { Pass, Skip, Fail };
 
 // Drive `check(code, msg)` over every region of every fixture in argv[1..],
 // print "<label>: N <unit> (S skipped, F failed)" and return the process exit
-// code (0 iff nothing failed; 2 on an unreadable file).
+// code (0 iff nothing failed and at least one region was judged; 1 when the
+// sweep is empty or every region was skipped; 2 on an unreadable file).
 //
 //   countAllRegions  true  -> N counts every region (round-trip)
 //                    false -> N counts only the regions that passed
@@ -117,5 +118,24 @@ inline int sweepRegions(int argc, char** argv, const char* label,
   const int counted = countAllRegions ? total : (total - skipped);
   std::printf("%s: %d %s (%d skipped, %d failed)\n", label, counted, unit,
               skipped, failed);
+  // A sweep that saw nothing cannot vouch for anything: an empty or renamed
+  // fixture list used to exit 0 with "0 regions (0 skipped, 0 failed)", which
+  // looks exactly like a green run. An empty input is a harness error, and an
+  // all-skipped sweep means the oracle never judged a single region.
+  if (total == 0) {
+    std::fprintf(stderr,
+                 "FAIL  %s: swept no regions (empty or unmarked input)\n",
+                 label);
+    return 1;
+  }
+  // `countAllRegions` counts skipped regions in the printed total (the
+  // round-trip oracle's convention), so the emptiness test uses the regions the
+  // oracle actually judged, not the display count.
+  if (total - skipped == 0) {
+    std::fprintf(stderr,
+                 "FAIL  %s: every region was skipped; the oracle judged nothing\n",
+                 label);
+    return 1;
+  }
   return failed == 0 ? 0 : 1;
 }

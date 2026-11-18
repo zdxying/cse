@@ -86,10 +86,17 @@ release:
 # Sanitized build + full test run (ASan/UBSan). The sanitizer flags go into OPT
 # (compile), LDFLAGS (link) and EXTRA_CXXFLAGS (the verifiers run_tests.sh
 # compiles). Uses its own clean build; never mixes with the normal objects.
-SAN := -fsanitize=address,undefined -fno-omit-frame-pointer
+#
+# -fno-sanitize-recover=undefined makes UBSan abort on the first finding instead
+# of printing a warning and continuing, so `make sanitize` actually fails; the
+# runtime options repeat that for binaries built without the compile flag.
+SAN := -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+       -fno-omit-frame-pointer
 sanitize:
 	$(MAKE) clean
 	$(MAKE) OPT="-O1 $(SAN)" LDFLAGS="$(SAN)" all
+	UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
+	ASAN_OPTIONS="detect_leaks=1" \
 	EXTRA_CXXFLAGS="$(SAN)" tests/run_tests.sh
 
 PREFIX  ?= /usr/local
