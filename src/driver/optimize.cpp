@@ -9,11 +9,61 @@
 #include "../frontend/ast_emit.h"
 #include "../frontend/lexer.h"
 #include "../frontend/parser.h"
+#include "../frontend/token.h"
 #include "../ir/ir_module.h"
 #include "../lower/ir_builder.h"
 
 namespace cse::driver {
 namespace {
+
+// Name the top-level categories a region mixes, or return "" when it holds at
+// most one. ParseResult keeps one vector per category, each in source order, but
+// records nothing that relates a function to a struct, a `using` declaration or
+// a namespace. Regeneration emits the categories as blocks (using, namespaces,
+// structs, functions), so a mixed region comes back in a different order: a
+// namespace can precede the function it calls, and a `using` alias can precede
+// the struct it names. Only a single-category region round-trips in its original
+// order, so the caller refuses anything else instead of emitting wrong order.
+std::string mixedTopLevelCategories(const Parser::ParseResult& parsed) {
+  std::vector<std::string> present;
+  if (!parsed.functions.empty()) present.push_back("function");
+  if (!parsed.structDefs.empty()) present.push_back("struct");
+  if (!parsed.usingDecls.empty()) present.push_back("using declaration");
+  if (!parsed.namespaces.empty()) present.push_back("namespace");
+  // Functions and structs are both emitted struct-first; that order is valid
+  // for any source that compiled (a struct cannot call a function declared
+  // later, and a function using a later struct was already invalid). A using
+  // declaration or a namespace can name a type/function across the boundary,
+  // so either one mixed with anything else is refused.
+  if (present.size() < 2) return {};
+  if (parsed.usingDecls.empty() && parsed.namespaces.empty()) return {};
+  std::string list;
+  for (size_t i = 0; i < present.size(); ++i) {
+    if (i > 0) list += (i + 1 == present.size()) ? " and " : ", ";
+    list += present[i];
+  }
+  return list;
+}
+
+// The namespace body is emitted by the same category-grouped path, so it has
+// the same ordering problem; check it before recursing.
+std::string mixedNamespaceCategories(const NamespaceDef& ns) {
+  std::vector<std::string> present;
+  if (!ns.functions.empty()) present.push_back("function");
+  if (!ns.structDefs.empty()) present.push_back("struct");
+  if (!ns.usingDecls.empty()) present.push_back("using declaration");
+  if (present.size() < 2) return {};
+  // Function+struct is emitted struct-first and is valid for compiled input;
+  // a using declaration is the only cross-category name that this grouping
+  // cannot place safely.
+  if (ns.usingDecls.empty()) return {};
+  std::string list;
+  for (size_t i = 0; i < present.size(); ++i) {
+    if (i > 0) list += (i + 1 == present.size()) ? " and " : ", ";
+    list += present[i];
+  }
+  return "namespace " + ns.name + " (" + list + ")";
+}
 
 // Build, run and cost one module. Both source functions and struct methods go
 // through here, so the pipeline shape, the effect check and the before/after
@@ -117,6 +167,25 @@ OptimizeResult optimizeRegion(const std::string& code,
   Lexer lexer(code, options.config);
   auto tokens = lexer.tokenize();
 
+  // A preprocessing directive is outside the language the frontend models: the
+  // parser drops it (ParseResult::directiveCount exists to say so), and nothing
+  // downstream can print one back. Regenerating from the AST would delete the
+  // guard and revive the code it protects -- `#if 0` becoming the live body.
+  // The lexer token is the authority for "is this a directive" (a `#` inside a
+  // string or a comment is ordinary text), so the region is passed through
+  // verbatim. Checking before parsing is what makes a directive inside a
+  // function body a skip rather than a parse error.
+  for (const auto& token : tokens) {
+    if (token.type == TokenType::PreprocessorDirective) {
+      result.code = code;
+      result.outcome = RegionOutcome::SkippedUnsupported;
+      result.skipReason = "preprocessor directive at region line " +
+                          std::to_string(token.line) + " ('" + token.text +
+                          "') is not modelled by the frontend";
+      return result;
+    }
+  }
+
   // 2. Parse: tokens → AST (FunctionDef, StructDef)
   Parser parser(tokens, options.config);
   auto parsed = parser.parseAll();
@@ -151,6 +220,32 @@ OptimizeResult optimizeRegion(const std::string& code,
         "line " +
         std::to_string(parsed.firstSkippedLine) + " ('" +
         parsed.firstSkippedText + "')";
+    return result;
+  }
+
+  // ParseResult preserves the order inside each category but not the order
+  // between categories, and the emitter below groups them by category. Emitting
+  // a mixed region would therefore reorder declarations relative to their uses
+  // (a namespace before the function it calls, a `using` alias before the struct
+  // it names), which does not compile. Refuse it and keep the source verbatim.
+  const std::string mixed = mixedTopLevelCategories(parsed);
+  if (!mixed.empty()) {
+    result.code = code;
+    result.outcome = RegionOutcome::SkippedUnsupported;
+    result.skipReason =
+        "region mixes top-level constructs (" + mixed +
+        "); regenerating them would reorder declarations relative to their uses";
+    return result;
+  }
+
+  for (const auto& ns : parsed.namespaces) {
+    const std::string nsMixed = mixedNamespaceCategories(*ns);
+    if (nsMixed.empty()) continue;
+    result.code = code;
+    result.outcome = RegionOutcome::SkippedUnsupported;
+    result.skipReason =
+        "region mixes constructs inside " + nsMixed +
+        "; regenerating them would reorder declarations relative to their uses";
     return result;
   }
 

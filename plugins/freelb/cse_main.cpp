@@ -31,10 +31,12 @@ static void printUsage(const char* prog) {
             << "                     and the cost model (D2Q5, D2Q9, D3Q7, D3Q15, D3Q19, D3Q27)\n"
             << "  -h, --help         Show this help\n"
             << "\n"
-            << "Exit status: 0 if every marked region was readable (an unsupported\n"
-            << "             region is a legal no-op), 2 if some regions were\n"
-            << "             unreadable and passed through, 3 if none were readable,\n"
-            << "             4 if an internal invariant was broken or --verify failed.\n";
+            << "Exit status: 1 if no markers were found or an input/output file\n"
+            << "             could not be opened (no output is written), 0 if every\n"
+            << "             marked region was readable (an unsupported region is a\n"
+            << "             legal no-op), 2 if some regions were unreadable and passed\n"
+            << "             through, 3 if none were readable, 4 if an internal\n"
+            << "             invariant was broken or --verify failed.\n";
 }
 
 int main(int argc, char* argv[]) {
