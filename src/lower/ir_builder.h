@@ -81,6 +81,12 @@ class IRBuilder {
   // CSEConfig::vectorLanes. Used to tag variable nodes for the cost model.
   int typeLanes(const std::string& type) const;
 
+  // Resolve a declared type to its alias class. The spelling is consulted
+  // first; a bare unknown name is then resolved through the configured type
+  // facts (`CSEConfig::typeAliases`, `valueTypeNames`), and anything still
+  // unresolved is `AliasClass::Unknown` (conservative, never PrivateLocal).
+  AliasClass classifyType(const std::string& type) const;
+
   IRModule* _module;
   CSEConfig _config;
 
@@ -103,6 +109,12 @@ class IRBuilder {
   // declaration of one of them is alpha-renamed, because variables are interned
   // by name and the two would otherwise be the same node.
   std::unordered_set<std::string> _externallyReferenced;
+  // Every identifier the function text mentions (reads, writes, declarations,
+  // callees). Reserved before the first alpha-rename so a generated name cannot
+  // collide with a spelling the builder has not reached yet -- in particular an
+  // external name read later in the body (`x__s1` read after a shadowed `x` was
+  // renamed to `x__s1`).
+  std::unordered_set<std::string> _sourceNames;
 
   // Vector lowering state (only used when config.lowerVectors is set).
   int _vecDim = 0;

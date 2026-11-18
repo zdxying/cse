@@ -8,6 +8,34 @@ namespace cse {
 
 namespace {
 
+// The last identifier of a type spelling, ignoring declaration specifiers and
+// qualifiers: `const struct Pair` -> `Pair`, `ns::RealRef` -> `RealRef`.
+std::string baseTypeName(const std::string& type) {
+  std::string base;
+  std::string cur;
+  auto flush = [&]() {
+    if (cur.empty()) return;
+    static const char* kSkip[] = {"const",  "volatile", "static", "inline",
+                                  "struct", "class",    "enum",   "typename",
+                                  "std",    "signed",   "unsigned", "long",
+                                  "short"};
+    bool skip = false;
+    for (const char* s : kSkip)
+      if (cur == s) skip = true;
+    if (!skip) base = cur;
+    cur.clear();
+  };
+  for (char ch : type) {
+    const unsigned char uc = static_cast<unsigned char>(ch);
+    if (std::isalnum(uc) || ch == '_')
+      cur.push_back(ch);
+    else
+      flush();
+  }
+  flush();
+  return base;
+}
+
 // A slot the parser always fills in, and that this file used to dereference
 // unconditionally. A null one is a bug in the parser, and `*nullptr` is undefined
 // behaviour that no build reports -- the process reads whatever is at that
@@ -29,6 +57,20 @@ const Expr& requireExpr(const std::unique_ptr<Expr>& expr, const char* what,
   return *expr;
 }
 
+// An assignment nested in a value position (`double y = (x += 1.0);`,
+// `(x = a) * 2`, `for (...; ...; a[i] = v)`) has no IR node of its own. A plain
+// `=` survived as an opaque BinaryOp only because the code generator happens to
+// spell it; a compound `+=` lost its operator entirely and emitted `x + 1.0`,
+// silently dropping the store, and a rule that duplicates an operand could
+// duplicate the write. Reject the shape with a typed diagnostic: the driver
+// passes the region through unchanged, so the store cannot be lost silently.
+[[noreturn]] void rejectAssignmentExpr(const Expr& expr) {
+  throw CSEError({"build", "CSE-BUILD-ASSIGN-EXPR", expr.loc.line,
+                  expr.loc.col,
+                  "assignment expression in a value position is not modelled "
+                  "(the store would be lost or duplicated)"});
+}
+
 }  // namespace
 
 IRBuilder::IRBuilder(IRModule* module, const CSEConfig& config)
@@ -36,11 +78,45 @@ IRBuilder::IRBuilder(IRModule* module, const CSEConfig& config)
 
 // ===== Effect / scope analysis =====
 
+AliasClass IRBuilder::classifyType(const std::string& type) const {
+  AliasClass c = classifyDeclaredType(type);
+  if (c != AliasClass::Unknown) return c;
+  // A project can declare a by-value class type (FreeLB's Vector is
+  // one); its components are private storage, not caller aliases.
+  if (_config.isVectorType && _config.isVectorType(type))
+    return AliasClass::PrivateLocal;
+  // Follow aliases to a spelling that classifies, then fall back to the
+  // frontend's known value-type names. A cycle or an unresolvable name stays
+  // Unknown, which every consumer treats conservatively.
+  // A qualified or template spelling cannot be resolved by a flat name map:
+  // `B::Same` must not pick up `A::Same`, and `R<double>` may be an alias
+  // template for a reference. Only a bare identifier is looked up.
+  if (type.find("::") != std::string::npos ||
+      type.find('<') != std::string::npos)
+    return AliasClass::Unknown;
+  std::string spelling = type;
+  for (int depth = 0; depth < 16; ++depth) {
+    const std::string base = baseTypeName(spelling);
+    if (base.empty()) break;
+    auto it = _config.typeAliases.find(base);
+    if (it != _config.typeAliases.end()) {
+      spelling = it->second;
+      c = classifyDeclaredType(spelling);
+      if (c != AliasClass::Unknown) return c;
+      continue;
+    }
+    if (_config.valueTypeNames.count(base)) return AliasClass::PrivateLocal;
+    break;
+  }
+  return AliasClass::Unknown;
+}
+
 void IRBuilder::prescanFunction(const FunctionDef& func) {
   _declared.clear();
   _pointerParams.clear();
   _written.clear();
   _passedToCall.clear();
+  _sourceNames.clear();
 
   for (const auto& p : func.params) {
     _declared.insert(p.name);
@@ -51,7 +127,7 @@ void IRBuilder::prescanFunction(const FunctionDef& func) {
     // not be shared across that write. Reading only `*`/`[` here left the
     // reference case outside the rule. `classifyDeclaredType` (location.h) owns
     // the "does this type name an aliasable root?" test.
-    if (classifyDeclaredType(p.type) != AliasClass::PrivateLocal)
+    if (classifyType(p.type) != AliasClass::PrivateLocal)
       _pointerParams.insert(p.name);
   }
 
@@ -64,12 +140,14 @@ void IRBuilder::prescanStmt(const Stmt& stmt) {
       for (const auto& s : stmt.stmts) prescanStmt(*s);
       break;
     case StmtKind::Assignment:
+      _sourceNames.insert(stmt.varName);
       _written.insert(stmt.varName);
       if (stmt.rhs) prescanExpr(*stmt.rhs);
       break;
     case StmtKind::VarDecl:
+      _sourceNames.insert(stmt.varName);
       _declared.insert(stmt.varName);
-      if (classifyDeclaredType(stmt.varType) != AliasClass::PrivateLocal)
+      if (classifyType(stmt.varType) != AliasClass::PrivateLocal)
         _pointerParams.insert(stmt.varName);
       if (stmt.init) prescanExpr(*stmt.init);
       break;
@@ -115,6 +193,7 @@ void IRBuilder::prescanExpr(const Expr& expr) {
     case ExprKind::Number:
       break;
     case ExprKind::Variable:
+      _sourceNames.insert(expr.name);
       break;
     case ExprKind::BinaryOp: {
       // Assignment (or, conservatively, an equality comparison) to an lvalue.
@@ -321,10 +400,17 @@ void IRBuilder::buildFunction(const FunctionDef& func) {
   _module->funcSig.returnType = func.returnType;
   _module->funcSig.name = func.name;
   for (const auto& p : func.params) {
-    _module->funcSig.params.push_back({p.type, p.name});
+    _module->funcSig.params.push_back({p.type, p.name, classifyType(p.type)});
   }
 
   prescanFunction(func);
+
+  // Reserve every spelling the function mentions *before* any scope is built,
+  // so `freshName(name + "__s")` can never hand out a name that a later read,
+  // write or declaration in the same body spells differently. The old code
+  // learned about an external name only when varRef() reached it, which is
+  // after the shadowed declaration had already been renamed onto it.
+  for (const std::string& name : _sourceNames) _module->reserveName(name);
 
   _scopes.clear();
   _seenNames.clear();
@@ -405,6 +491,9 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
             DAGNode* var = _module->getVar(internal);
             auto d = std::make_unique<VarDeclIR>();
             d->type = "T";
+            // A lowered vector component is a private scalar of the enclosing
+            // object, never another name for caller storage.
+            d->aliasClass = AliasClass::PrivateLocal;
             d->name = internal;
             d->init = v.comps[i];
             block->stmts.push_back(std::move(d));
@@ -419,6 +508,7 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
       decl->arrayBounds = stmt.arrayBounds;
       if (stmt.init) decl->init = buildExpr(*stmt.init);
       // Declare after the initializer (initializer sees the outer binding).
+      decl->aliasClass = classifyType(stmt.varType);
       decl->name = declare(stmt.varName);
       _module->getVar(decl->name)->vecDim = typeLanes(stmt.varType);
       _module->setVarKind(decl->name, numericKindOfType(stmt.varType));
@@ -502,6 +592,8 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
 }
 
 DAGNode* IRBuilder::buildExpr(const Expr& expr) {
+  if (expr.kind == ExprKind::BinaryOp && expr.isAssignment)
+    rejectAssignmentExpr(expr);
   if (_config.lowerVectors) {
     VecValue v = buildValue(expr);
     if (!v.vec) return v.scalar;
@@ -591,6 +683,8 @@ IRBuilder::VecValue IRBuilder::makeVector(std::vector<DAGNode*> comps) {
 // vectors, so their components become `call[i]` nodes that a project pass can
 // later fold to constants.
 IRBuilder::VecValue IRBuilder::buildValue(const Expr& expr) {
+  if (expr.kind == ExprKind::BinaryOp && expr.isAssignment)
+    rejectAssignmentExpr(expr);
   switch (expr.kind) {
     case ExprKind::Number:
       return makeScalar(_module->createConst(expr.numVal, expr.numText));
