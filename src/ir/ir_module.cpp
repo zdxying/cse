@@ -51,20 +51,54 @@ bool looksFloating(const std::string& text) {
 NumericKind numericKindOfType(const std::string& type) {
   // A pointer's kind is not the kind of its pointee: a double* used in
   // arithmetic is not a floating expression. Templates/vectors are lowered per
-  // component, so the vector name itself carries no scalar kind.
-  std::string s;
-  s.reserve(type.size());
+  // component, so the vector name itself carries no scalar kind. A reference
+  // denotes its referent's kind.
+  //
+  // Match *identifier tokens* case-sensitively, not substrings: `interval` and `intensity` both
+  // contain "int" and were classified as integer, which let the zero
+  // identities substitute an integer constant for a user-defined (or floating)
+  // expression. A token that names no builtin scalar type leaves the kind
+  // Unknown, which is the conservative answer.
+  std::string token;
+  auto kindOfToken = [](const std::string& t) -> NumericKind {
+    static const char* kFloat[] = {"double", "float"};
+    static const char* kInt[] = {
+        "int",      "long",     "short",    "char",     "unsigned",
+        "signed",   "size_t",   "bool",     "wchar_t",  "char8_t",
+        "char16_t", "char32_t", "ptrdiff_t", "intptr_t", "uintptr_t",
+        "int8_t",   "int16_t",  "int32_t",  "int64_t",  "uint8_t",
+        "uint16_t", "uint32_t", "uint64_t"};
+    for (const char* w : kFloat)
+      if (t == w) return NumericKind::Float;
+    for (const char* w : kInt)
+      if (t == w) return NumericKind::Int;
+    return NumericKind::Unknown;
+  };
+  NumericKind result = NumericKind::Unknown;
+  bool sawFloat = false;
+  bool sawInt = false;
   for (char ch : type) {
     if (ch == '<' || ch == '*' || ch == '[') return NumericKind::Unknown;
-    if (ch == '&') continue;  // a reference denotes its referent's kind
-    s.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    const unsigned char uc = static_cast<unsigned char>(ch);
+    if (std::isalnum(uc) || ch == '_') {
+      token.push_back(static_cast<char>(uc));
+      continue;
+    }
+    if (!token.empty()) {
+      const NumericKind k = kindOfToken(token);
+      sawFloat = sawFloat || k == NumericKind::Float;
+      sawInt = sawInt || k == NumericKind::Int;
+      token.clear();
+    }
   }
-  auto has = [&](const char* word) { return s.find(word) != std::string::npos; };
-  if (has("double") || has("float")) return NumericKind::Float;
-  if (has("int") || has("long") || has("short") || has("char") ||
-      has("unsigned") || has("size_t") || has("bool"))
-    return NumericKind::Int;
-  return NumericKind::Unknown;
+  if (!token.empty()) {
+    const NumericKind k = kindOfToken(token);
+    sawFloat = sawFloat || k == NumericKind::Float;
+    sawInt = sawInt || k == NumericKind::Int;
+  }
+  if (sawFloat) result = NumericKind::Float;
+  else if (sawInt) result = NumericKind::Int;
+  return result;
 }
 
 // ===== DAGNode =====

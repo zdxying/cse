@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "alias_class.h"
 #include "dag_node.h"
 #include "statement.h"
 
@@ -14,6 +15,9 @@ namespace cse {
 struct FuncParam {
   std::string type;
   std::string name;
+  // Resolved declared class (see VarDeclIR::aliasClass). A typedef'd reference
+  // parameter is Reference here even though its spelling carries no `&`.
+  AliasClass aliasClass = AliasClass::Unknown;
 };
 
 struct FuncSignature {

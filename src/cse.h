@@ -20,6 +20,7 @@
 #include "frontend/parser.h"
 #include "frontend/region_extractor.h"
 #include "frontend/token.h"
+#include "ir/alias_class.h"
 #include "ir/dag_node.h"
 #include "ir/ir_module.h"
 #include "ir/ir_utils.h"

@@ -92,6 +92,12 @@ inline CSEConfig createFreeLBConfig(const LatticeConfig& lat = {}) {
   // off and stays sound.
   config.noAlias = true;
   config.isPureFunction = isFreeLBPureFunction;
+  // By-value project types whose spelling is a template parameter or a
+  // class name in FreeLB's headers. Core has no such names; the profile
+  // supplies them so the alias classifier stays conservative by default.
+  config.valueTypeNames.insert("T");
+  config.valueTypeNames.insert("CELL");
+  config.valueTypeNames.insert("CELLTYPE");
 
   // Every field a kernel touches is floating (T is a real scalar), so an operand
   // whose kind cannot be proven -- a `cell[i]` load -- is floating too. The zero

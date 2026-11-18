@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "alias_class.h"
 #include "dag_node.h"
 
 namespace cse {
@@ -72,6 +73,11 @@ struct VarDeclIR : StmtIR {
   // reads the `[` out of `type` to classify the storage as an array root.
   std::string arrayBounds;
   DAGNode* init = nullptr;
+  // How this declared name relates to storage, resolved by the builder from the
+  // type spelling plus the frontend's type facts (CSEConfig::typeAliases /
+  // valueTypeNames). Kept on the IR node so a pass does not have to re-derive a
+  // typedef'd reference from a spelling that does not carry `&`.
+  AliasClass aliasClass = AliasClass::Unknown;
 };
 
 struct ForLoopIR : StmtIR {

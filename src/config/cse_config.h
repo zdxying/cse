@@ -2,6 +2,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace cse {
@@ -57,6 +58,22 @@ struct CSEConfig {
   // `const T*`, which promises only that the pointee is not written *through
   // that pointer*. See IRBuilder::isReadOnlyRoot.
   bool noAlias = false;
+
+  // ---- Declared-type facts ----------------------------------------------
+  //
+  // A //@cse region is optimized on its own, but the declarations around it are
+  // not: `using RealRef = double&;` written above the marker makes a parameter
+  // that reads `RealRef y` a reference, and without this table the builder
+  // cannot tell it from a by-value struct parameter. The file driver fills
+  // these from the whole source; a caller that optimizes a bare region may
+  // leave them empty, in which case an unresolved spelling is
+  // `AliasClass::Unknown` and every consumer stays conservative.
+  //
+  // `typeAliases` maps an alias name to its underlying type spelling.
+  // `valueTypeNames` holds struct/class/enum names: a parameter of such a type
+  // is a by-value copy, not a second name for caller storage.
+  std::unordered_map<std::string, std::string> typeAliases;
+  std::unordered_set<std::string> valueTypeNames;
 
   // Assume an operand whose numeric kind cannot be proven (a load, a call, a
   // template-dependent member) is floating. Only the zero identities read it:

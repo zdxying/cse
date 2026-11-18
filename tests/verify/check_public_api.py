@@ -46,6 +46,7 @@ PUBLIC = {
     "frontend/parser.h",
     "frontend/region_extractor.h",
     "frontend/token.h",
+    "ir/alias_class.h",
     "ir/dag_node.h",
     "ir/ir_module.h",
     "ir/ir_utils.h",

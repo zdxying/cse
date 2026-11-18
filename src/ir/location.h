@@ -4,6 +4,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "alias_class.h"
 #include "dag_node.h"
 #include "ir_module.h"
 #include "statement.h"
@@ -25,34 +26,6 @@ namespace cse {
 // -- so there is one place to change and one relation (`mayAlias`) to reason
 // about.
 
-// How the storage a declared type names relates to the declaring name. This is
-// the one predicate behind both DCE's "is this owned local?" and the builder's
-// "is this an aliasable parameter?": the two used to test the type string
-// independently.
-//
-//  * PrivateLocal -- a value parameter or a local scalar/object. Nothing
-//    outside the function can name it, so it aliases no other root.
-//  * Reference    -- `T&` (parameter or local). The name is a second name for
-//    another object; `double& r = x;` makes `r` and `x` the same storage.
-//  * Pointer      -- `T*`. The pointer variable is private, but the pointee it
-//    selects may be reachable through other pointers.
-//  * Array        -- `T[]` / `T[N]`. The elements may be reached through
-//    another pointer to the same buffer.
-//  * Global       -- not declared in this function: storage that outlives the
-//    call and can be named from anywhere.
-//  * NoAlias      -- the caller guarantees this root aliases nothing else
-//    (opt-in, see CSEConfig::noAlias).
-enum class AliasClass {
-  PrivateLocal,
-  Reference,
-  Pointer,
-  Array,
-  Global,
-  NoAlias,
-};
-
-AliasClass classifyDeclaredType(const std::string& type);
-
 // How a location is reached within its root.
 enum class AccessKind {
   Direct,   // the root itself
@@ -67,8 +40,8 @@ enum class AccessKind {
 // call (or a reference whose referent cannot be named) contributes.
 //
 // The root's alias class is not stored here: it is a property of the declared
-// name, resolved on demand by classifyDeclaredType(), and storing it on every
-// Location would only duplicate it.
+// name (VarDeclIR::aliasClass / FuncParam::aliasClass, resolved by the builder),
+// and storing it on every Location would only duplicate it.
 struct Location {
   std::string root;
   AccessKind access = AccessKind::Direct;
@@ -172,7 +145,12 @@ void collectWriteLocations(StmtIR* stmt, LocationSet& out);
 // parameter is not shareable).
 class AliasInfo {
  public:
-  static AliasInfo build(const StmtIR* body);
+  // `sig` supplies the parameter types; `crossAliasable` enables the
+  // conservative rule for a function compiled without CSEConfig::noAlias (see
+  // writeAffectsRead). Both default to the historical body-only, no-cross
+  // behaviour so existing callers keep their meaning.
+  static AliasInfo build(const StmtIR* body, const FuncSignature* sig = nullptr,
+                         bool crossAliasable = true);
 
   // Add to `written` every root reachable from a root already in it by a
   // reference chain, to a fixed point. A root whose referent is unknown makes
@@ -209,6 +187,17 @@ class AliasInfo {
   bool writeAffectsRead(const LocationSet& written,
                         const std::string& name) const;
 
+  // May the storage named `name` be reached through another root? False for a
+  // private local; true for a reference/pointer/array/global or a type the
+  // classification cannot resolve.
+  bool isAliasableRoot(const std::string& name) const;
+
+  // Record a name a pass just declared as private storage. A pass may create a
+  // temporary after building its AliasInfo; without this the name is unknown to
+  // the analysis and `isAliasableRoot` falls back to "external, may alias",
+  // which would refuse the very sharing the temporary was created for.
+  void notePrivateRoot(const std::string& name);
+
  private:
   void scan(const StmtIR* stmt);
   // Record a declaration that introduces a reference (`T& r = x;`) -- the edge
@@ -221,6 +210,13 @@ class AliasInfo {
   // reference names whose referent is not a plain name: a write through one may
   // reach any name.
   std::unordered_set<std::string> _unknownReferent;
+  // Every root whose declared type may alias another root (see
+  // isAliasableRoot). Only consulted when `_crossAliasable` is set; the
+  // companion set distinguishes a private root from a name the body never
+  // declares (a global).
+  std::unordered_set<std::string> _aliasableRoots;
+  std::unordered_set<std::string> _declaredRoots;
+  bool _crossAliasable = false;
 };
 
 }  // namespace cse

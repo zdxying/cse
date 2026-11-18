@@ -1,16 +1,90 @@
 #include "location.h"
 
+#include <cctype>
+#include <vector>
+
 #include "stmt_walk.h"
 
 namespace cse {
 
 // ===== Alias classes =====
 
+namespace {
+
+// The type spellings that name builtin value types. Exact token matching is
+// deliberate: substring matching classified `interval` and `intensity` as
+// integer because they contain "int", which let the zero identities substitute
+// an integer constant for a floating (or user-defined) expression.
+bool isValueTypeToken(const std::string& token) {
+  static const char* kValueTypes[] = {
+      // cv/declaration specifiers: they do not name an object
+      "const",   "volatile", "static",    "inline",  "register",
+      "mutable", "constexpr", "typename", "struct",  "class",
+      "enum",    "signed",   "unsigned",  "long",    "short",
+      // scalar value types
+      "void",    "bool",     "char",      "int",     "float",
+      "double",  "auto",     "wchar_t",   "char8_t", "char16_t",
+      "char32_t", "size_t",  "ptrdiff_t", "intptr_t", "uintptr_t",
+      "int8_t",  "int16_t",  "int32_t",   "int64_t", "uint8_t",
+      "uint16_t", "uint32_t", "uint64_t"};
+  for (const char* t : kValueTypes)
+    if (token == t) return true;
+  return false;
+}
+
+// Identifier tokens of a type spelling, case-sensitive. `std::size_t` yields
+// `std`/`size_t`; a qualified user type yields its namespace and name, both
+// unknown, which is the conservative answer. Case folding would make `T`,
+// `Double` or `Float` match builtins they are not, so it is deliberately absent.
+std::vector<std::string> typeTokens(const std::string& type) {
+  std::vector<std::string> tokens;
+  std::string cur;
+  for (char ch : type) {
+    const unsigned char uc = static_cast<unsigned char>(ch);
+    if (std::isalnum(uc) || ch == '_') {
+      cur.push_back(static_cast<char>(uc));
+    } else if (!cur.empty()) {
+      tokens.push_back(cur);
+      cur.clear();
+    }
+  }
+  if (!cur.empty()) tokens.push_back(cur);
+  return tokens;
+}
+
+}  // namespace
+
 AliasClass classifyDeclaredType(const std::string& type) {
   if (type.find('&') != std::string::npos) return AliasClass::Reference;
   if (type.find('*') != std::string::npos) return AliasClass::Pointer;
   if (type.find('[') != std::string::npos) return AliasClass::Array;
-  return AliasClass::PrivateLocal;
+  // A template-id may be an alias template (`R<double>` can denote `double&`),
+  // so its spelling proves nothing. Stay conservative.
+  if (type.find('<') != std::string::npos) return AliasClass::Unknown;
+  const std::vector<std::string> tokens = typeTokens(type);
+  if (tokens.empty()) return AliasClass::Unknown;
+  bool sawValueType = false;
+  for (const std::string& token : tokens) {
+    if (token == "std" || token == "::") continue;  // qualifier, not a type
+    if (!isValueTypeToken(token)) return AliasClass::Unknown;
+    sawValueType = true;
+  }
+  return sawValueType ? AliasClass::PrivateLocal : AliasClass::Unknown;
+}
+
+bool isAliasableClass(AliasClass c) {
+  switch (c) {
+    case AliasClass::Reference:
+    case AliasClass::Pointer:
+    case AliasClass::Array:
+    case AliasClass::Global:
+    case AliasClass::Unknown:
+      return true;
+    case AliasClass::PrivateLocal:
+    case AliasClass::NoAlias:
+      return false;
+  }
+  return true;  // a new class defaults to the conservative answer
 }
 
 // ===== Location =====
@@ -246,15 +320,29 @@ void collectWriteLocations(StmtIR* stmt, LocationSet& out) {
 
 // ===== AliasInfo =====
 
-AliasInfo AliasInfo::build(const StmtIR* body) {
+AliasInfo AliasInfo::build(const StmtIR* body, const FuncSignature* sig,
+                           bool crossAliasable) {
   AliasInfo info;
+  info._crossAliasable = crossAliasable;
+  if (crossAliasable && sig) {
+    for (const auto& p : sig->params) {
+      if (p.name.empty()) continue;
+      info._declaredRoots.insert(p.name);
+      if (isAliasableClass(p.aliasClass))
+        info._aliasableRoots.insert(p.name);
+    }
+  }
   info.scan(body);
   return info;
 }
 
 void AliasInfo::recordRefDecl(const VarDeclIR* decl) {
   if (!decl || decl->name.empty()) return;
-  if (classifyDeclaredType(decl->type) != AliasClass::Reference) return;
+  // Reference is certain; Unknown may be a reference reached through an
+  // unseen typedef, so it gets the same edge (conservative for a value copy).
+  if (decl->aliasClass != AliasClass::Reference &&
+      decl->aliasClass != AliasClass::Unknown)
+    return;
   std::string root = locationRoot(decl->init);
   if (root.empty() || root == decl->name)
     _unknownReferent.insert(decl->name);
@@ -282,13 +370,20 @@ void AliasInfo::scan(const StmtIR* stmt) {
       scan(ie->elseBranch.get());
       break;
     }
-    case StmtIRKind::VarDecl:
+    case StmtIRKind::VarDecl: {
+      const auto* decl = static_cast<const VarDeclIR*>(stmt);
       // A reference declaration anywhere -- a `for`-init as well as a block --
       // introduces an alias edge. Only the Block case used to be handled, so a
       // `for (double& r = x; ...)` was never recorded and a write through `r`
       // did not invalidate `x`.
-      recordRefDecl(static_cast<const VarDeclIR*>(stmt));
+      recordRefDecl(decl);
+      if (_crossAliasable && !decl->name.empty()) {
+        _declaredRoots.insert(decl->name);
+        if (isAliasableClass(decl->aliasClass))
+          _aliasableRoots.insert(decl->name);
+      }
       break;
+    }
     default:  // partial: only kinds that can introduce an alias edge are listed
       break;
   }
@@ -330,12 +425,36 @@ bool AliasInfo::isAliasedReferent(const std::string& name) const {
   return false;
 }
 
+void AliasInfo::notePrivateRoot(const std::string& name) {
+  if (name.empty()) return;
+  _declaredRoots.insert(name);
+  _aliasableRoots.erase(name);
+}
+
+bool AliasInfo::isAliasableRoot(const std::string& name) const {
+  if (!_crossAliasable || name.empty()) return false;
+  if (_aliasableRoots.count(name)) return true;
+  if (_declaredRoots.count(name)) return false;
+  // A name this body neither declares nor receives as a parameter names storage
+  // outside the region (a global). A reference or pointer root may reach it, so
+  // it counts as aliasable -- the conservative answer is the safe one.
+  return true;
+}
+
 bool AliasInfo::writeAffectsRead(const LocationSet& written,
                                  const std::string& name) const {
   if (name.empty()) return false;
   // Close the read over reference edges: reading `s3` observes `b` when
   // `s3 -> r2 -> b`. `written` is already referent-closed (writtenBy), so the
   // two sides now name storage the same way and `aliasesName` can match.
+  bool anyAliasableWrite = false;
+  if (_crossAliasable) {
+    for (const auto& l : written.items())
+      if (isAliasableRoot(l.root)) {
+        anyAliasableWrite = true;
+        break;
+      }
+  }
   std::unordered_set<std::string> seen{name};
   std::vector<std::string> work{name};
   for (size_t i = 0; i < work.size(); ++i) {
@@ -344,6 +463,12 @@ bool AliasInfo::writeAffectsRead(const LocationSet& written,
     // arbitrary storage, so any write may affect it.
     if (_unknownReferent.count(r) && !written.empty()) return true;
     if (written.aliasesName(r)) return true;
+    // Without CSEConfig::noAlias, two distinct aliasable roots may denote the
+    // same object: `f(double& r, const double& y)` with `f(x, x)` makes a write
+    // through `r` change what `y` reads, and a typedef for a reference
+    // (`RealRef`) cannot even be classified from its spelling. Treat a write to
+    // any aliasable root as a write to every aliasable root.
+    if (anyAliasableWrite && isAliasableRoot(r)) return true;
     auto it = _referentOf.find(r);
     if (it != _referentOf.end() && seen.insert(it->second).second)
       work.push_back(it->second);
