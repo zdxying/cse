@@ -133,13 +133,30 @@ UrConfig detectUrConfig(const std::string& inputPath) {
 
 bool generateUrHeader(const std::string& inputPath,
                       const std::string& outputPath,
-                      const UrGenerateOptions& opts) {
+                      const UrGenerateOptions& opts, UrCoverage* coverage) {
+  if (coverage) *coverage = UrCoverage{};
   auto wantLattice = [&opts](const char* name) {
     if (opts.lattices.empty()) return true;
     for (const auto& l : opts.lattices)
       if (l == name) return true;
     return false;
   };
+  // An unknown lattice name used to be filtered out silently: every `wantLattice`
+  // returned false, the header was written with zero specializations and the
+  // exit code was 0. Name the supported sets instead -- a typo in a build script
+  // must not turn into a `.ur.h` that specializes nothing.
+  for (const auto& requested : opts.lattices) {
+    bool known = false;
+    for (const auto& l : kLatsets)
+      if (requested == l.name) known = true;
+    if (!known) {
+      std::cerr << "csegen: unknown lattice set '" << requested
+                << "' (supported:";
+      for (const auto& l : kLatsets) std::cerr << " " << l.name;
+      std::cerr << ")\n";
+      return false;
+    }
+  }
   std::ifstream ifs(inputPath);
   if (!ifs.is_open()) {
     std::cerr << "csegen: cannot open " << inputPath << "\n";
@@ -202,6 +219,10 @@ bool generateUrHeader(const std::string& inputPath,
   int skippedStructs = 0;
   int functionsInRegions = 0;
   std::vector<std::string> skippedNames;
+  // Specializations are not one per struct: a TLatSetD struct emits one per
+  // spatial component, so `force.h` writes 22 definitions for 2 structs x 6
+  // lattice sets. Count the definitions where they are emitted.
+  int specializations = 0;
   int latCount = 0;
   for (const auto& l : kLatsets)
     if (wantLattice(l.name)) ++latCount;
@@ -240,6 +261,43 @@ bool generateUrHeader(const std::string& inputPath,
       return false;
     }
 
+    // csegen regenerates each marked region from the parsed AST, so anything the
+    // AST does not carry would disappear from the `.ur.h` without a trace. A
+    // namespace is one such construct: its structs are not in
+    // `parsed.structDefs`, so this used to emit an empty header and report
+    // success. Specializations cannot simply be wrapped back into a region-local
+    // namespace either -- they must live in the namespace of the primary
+    // template, and the generated file already places them in `cfg.ns` -- so
+    // refuse the run and say what to do instead. (Every marker in the FreeLB
+    // headers sits directly on a struct, so this rejects only malformed input.)
+    if (!parsed.namespaces.empty()) {
+      const auto& ns = parsed.namespaces.front();
+      std::cerr << inputPath << ":" << (region.startLine + ns->loc.line)
+                << ": namespace '" << ns->name
+                << "' inside a //@cse region; csegen specializes structs and "
+                   "wraps them in namespace "
+                << cfg.ns << ", so mark each struct instead of the namespace\n";
+      return false;
+    }
+    // Same contract as the region driver (src/driver/optimize.cpp): an unmodeled
+    // top-level construct means the regenerated text would be missing it.
+    if (parsed.skippedTopLevelTokens > 0) {
+      std::cerr << inputPath
+                << ":" << (region.startLine + parsed.firstSkippedLine)
+                << ": unmodeled top-level construct in a //@cse region ('"
+                << parsed.firstSkippedText
+                << "'); csegen regenerates the region from the AST and would "
+                   "drop it\n";
+      return false;
+    }
+    if (!parsed.usingDecls.empty()) {
+      const auto& ud = parsed.usingDecls.front();
+      std::cerr << inputPath << ":" << (region.startLine + ud->loc.line)
+                << ": using declaration inside a //@cse region; csegen only "
+                   "regenerates struct definitions and would drop it\n";
+      return false;
+    }
+
     functionsInRegions += static_cast<int>(parsed.functions.size());
 
     for (const auto& sdPtr : parsed.structDefs) {
@@ -254,6 +312,7 @@ bool generateUrHeader(const std::string& inputPath,
         continue;
       }
 
+      const int before = specializations;
       for (const auto& lat : kLatsets) {
         if (!wantLattice(lat.name)) continue;
         LatticeConfig latCfg{"LatSet", lat.name, lat.d, lat.q, 1.0 / 3.0};
@@ -320,6 +379,7 @@ bool generateUrHeader(const std::string& inputPath,
           spec += methods;
           spec += "};\n\n";
           out += spec;
+          ++specializations;
         };
 
         const std::string latT = std::string(lat.name) + "<T>";
@@ -362,7 +422,9 @@ bool generateUrHeader(const std::string& inputPath,
           }
         }
       }
-      structCount++;
+      // A struct that emitted nothing did not contribute to the file; counting
+      // it here is what made "2 structs x 0 lattice sets" look like success.
+      if (specializations > before) ++structCount;
     }
   }
 
@@ -372,18 +434,33 @@ bool generateUrHeader(const std::string& inputPath,
   out += "#endif\n";
   out += "#endif  // _UNROLLFOR\n";
 
+  // A header with no specializations is not a successful run. It used to be
+  // written (exit 0) whenever the regions held no struct this generator knows --
+  // a marker on a function, an unsupported template parameter list, or a lattice
+  // filter that matched nothing. The build then compiled a `.ur.h` that
+  // specializes nothing while believing generation succeeded.
+  if (specializations == 0) {
+    std::cerr << "csegen: no specializations emitted from " << inputPath << " ("
+              << regions.size() << " marked region(s), " << skippedStructs
+              << " unsupported struct(s), " << functionsInRegions
+              << " free function(s) ignored); refusing to write " << outputPath
+              << "\n";
+    return false;
+  }
+
   std::ofstream ofs(outputPath);
   if (!ofs.is_open()) {
     std::cerr << "csegen: cannot write " << outputPath << "\n";
     return false;
   }
   ofs << out;
-  std::cout << "csegen: wrote " << outputPath << " (" << structCount
-            << " structs x " << latCount << " lattice sets)\n";
+  std::cout << "csegen: wrote " << outputPath << " (" << specializations
+            << " specializations from " << structCount << " structs and "
+            << latCount << " lattice sets)\n";
   std::cerr << "csegen: coverage: " << regions.size() << " regions, "
             << (structCount + skippedStructs) << " structs (" << structCount
             << " emitted, " << skippedStructs << " skipped), "
-            << (structCount * latCount) << " specializations\n";
+            << specializations << " specializations\n";
   if (functionsInRegions > 0) {
     std::cerr << "csegen: note: " << functionsInRegions
               << " free function(s) inside marked regions were ignored "
@@ -393,6 +470,13 @@ bool generateUrHeader(const std::string& inputPath,
     std::cerr << "csegen: skipped:" ;
     for (const auto& n : skippedNames) std::cerr << " " << n;
     std::cerr << "\n";
+  }
+  if (coverage) {
+    coverage->regions = static_cast<int>(regions.size());
+    coverage->structs = structCount;
+    coverage->skippedStructs = skippedStructs;
+    coverage->functionsInRegions = functionsInRegions;
+    coverage->specializations = specializations;
   }
   return true;
 }
