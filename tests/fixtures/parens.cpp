@@ -42,3 +42,37 @@ double left_chain(double a, double b, double c) { return a - b - c; }
 //@cse
 double grouped_left(double a, double b, double c) { return (a - b) - c; }
 //@cse
+// A cast applies to a unary-expression, and the multiplicative operators sit
+// one level below a cast. The operand test compared against the multiplicative
+// level itself, so every `(double)(a * b)` shape printed as `(double)a * b`.
+// The float cast on the product makes the difference numeric: `(float)(a * d)`
+// rounds the product, `(float)a * d` keeps it in double.
+//@cse
+double cast_mul(int a, double d) { return (float)(a * d); }
+//@cse
+// Integer division under the cast: (double)(7 / 2) is 3, (double)7 / 2 is 3.5.
+//@cse
+double cast_div(int a, int b) { return (double)(a / b); }
+//@cse
+// `%` needs integral operands, so the dropped parentheses here do not even
+// compile: (double)a % b is ill-formed.
+//@cse
+double cast_mod(int a, int b) { return (double)(a % b); }
+// A call's callee is the base of a postfix expression, exactly like a
+// subscript or member base: a conditional or unary callee needs parentheses.
+double parens_plus1(double x) { return x + 1.0; }
+double parens_minus1(double x) { return x - 1.0; }
+// A unary operator on a callable stays valid C++ for a class type, which lets
+// the emitted `(-f)(x)` be compiled and checked numerically. Dropping the
+// parentheses turns it into `-f(x)`, the negation of the result.
+struct ParensNeg {
+  ParensNeg operator-() const { return ParensNeg(); }
+  double operator()(double x) const { return -x; }
+};
+//@cse
+double ternary_callee(int c, double x) {
+  return (c ? parens_plus1 : parens_minus1)(x);
+}
+//@cse
+double unary_callee(ParensNeg f, double x) { return (-f)(x); }
+//@cse

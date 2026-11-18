@@ -21,6 +21,11 @@ void CodeGen::emitTemplateParams(const std::vector<EmitTemplateParam>& params) {
   _out << ">\n";
 }
 
+// Precedence of a unary operator or cast: one level above the highest binary
+// operator (`*`, `/`, `%` at 12). Named because the cast operand test below
+// must compare against the same level, and a literal there was one too low.
+static constexpr int kUnaryPrecedence = 13;
+
 // Precedence of a whole expression node when it appears as an operand. Unary
 // operators and casts bind tighter than any binary operator; primary
 // expressions (variables, calls, subscripts, members) bind tightest. The
@@ -37,7 +42,7 @@ static int exprPrecedence(const DAGNode* n) {
       // (12): `2.0 * ++y` must print without parentheses. Kept one above the
       // highest binary precedence so adding a level (`<<`/`>>`) does not
       // silently start parenthesizing every operand of the top binary level.
-      return 13;
+      return kUnaryPrecedence;
     default:
       return 100;
   }
@@ -424,7 +429,12 @@ std::string CodeGen::emitExpr(DAGNode* node) {
 
     case NodeKind::Call: {
       if (node->operands.empty()) return "";
-      std::string result = emitExpr(node->operands[0]) + "(";
+      // The callee is the base of a postfix operation too: `(c ? f : g)(x)`
+      // and `(*fp)(x)` need the same parentheses as a subscript or member.
+      std::string result =
+          parenthesizePostfixBase(node->operands[0],
+                                  emitExpr(node->operands[0])) +
+          "(";
       for (size_t i = 1; i < node->operands.size(); i++) {
         if (i > 1) result += ", ";
         result += emitExpr(node->operands[i]);
@@ -453,8 +463,11 @@ std::string CodeGen::emitExpr(DAGNode* node) {
       std::string operand = emitExpr(node->operands[0]);
       // A cast applies to a unary-expression; a binary or conditional operand
       // has to be parenthesized or the cast binds to its first subterm
-      // (`(double)(a + b)` must not print as `(double)a + b`).
-      if (exprPrecedence(node->operands[0]) < 12) operand = "(" + operand + ")";
+      // (`(double)(a * b)` must not print as `(double)a * b`). The operand
+      // level includes the multiplicative operator (12), so compare against
+      // the unary level rather than against `*`.
+      if (exprPrecedence(node->operands[0]) < kUnaryPrecedence)
+        operand = "(" + operand + ")";
       return "(" + node->name + ")" + operand;
     }
   }

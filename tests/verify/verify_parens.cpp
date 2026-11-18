@@ -27,6 +27,23 @@ int main() {
   // Left-nested chains round-trip without parentheses, and must keep doing so.
   check("a-b-c", left_chain(10, 3, 1), 10.0 - 3.0 - 1.0);
   check("(a-b)-c", grouped_left(10, 3, 1), (10.0 - 3.0) - 1.0);
+  // Casts of a multiplicative operand. The multiply case rounds differently:
+  // (float)(3 * 0.1) rounds the product to 0.30000001192..., while
+  // (float)3 * 0.1 stays a double 0.30000000000000004.
+  check("(float)(a*d)", cast_mul(3, 0.1), (double)(float)(3 * 0.1));
+  // (double)(7 / 2) is 3; (double)7 / 2 is 3.5.
+  check("(double)(a/b)", cast_div(7, 2), 7 / 2);
+  // A dropped parenthesis here does not compile ((double)a % b is ill-formed),
+  // so reaching this check at all is part of the oracle.
+  check("(double)(a%b)", cast_mod(10, 7), 10 % 7);
+  // The callee of a call is a postfix base: `c ? f1 : f2(x)` is a different
+  // expression (and ill-typed for two function pointers), so only the
+  // parenthesized form compiles.
+  check("(c?f:g)(x) true", ternary_callee(1, 5), 5.0 + 1.0);
+  check("(c?f:g)(x) false", ternary_callee(0, 5), 5.0 - 1.0);
+  // `(-f)(x)` negates the callable; `-f(x)` negates the result.
+  ParensNeg neg;
+  check("(-f)(x)", unary_callee(neg, 5), -5.0);
 
   return finish("PARENS");
 }
