@@ -12,7 +12,8 @@ namespace cse {
 // Required so that cross-statement CSE can see the individual iterations.
 class LoopUnrollPass : public Pass {
  public:
-  explicit LoopUnrollPass(int maxUnroll = 64) : _maxUnroll(maxUnroll) {}
+  explicit LoopUnrollPass(int maxUnroll = 64, bool crossAliasable = true)
+      : _maxUnroll(maxUnroll), _crossAliasable(crossAliasable) {}
 
   std::string name() const override { return "LoopUnroll"; }
   void run(IRModule& module) override;
@@ -24,10 +25,12 @@ class LoopUnrollPass : public Pass {
 
  private:
   int _maxUnroll;
+  bool _crossAliasable;
 };
 
-inline std::unique_ptr<Pass> createLoopUnrollPass(int maxUnroll = 64) {
-  return std::make_unique<LoopUnrollPass>(maxUnroll);
+inline std::unique_ptr<Pass> createLoopUnrollPass(int maxUnroll = 64,
+                                                  bool crossAliasable = true) {
+  return std::make_unique<LoopUnrollPass>(maxUnroll, crossAliasable);
 }
 
 }  // namespace cse

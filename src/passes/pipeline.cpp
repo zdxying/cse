@@ -19,6 +19,10 @@ PipelineBuilder::PipelineBuilder(const CSEConfig& config, bool enableRecombine) 
   const bool comm = config.assumeNumericCommutative;
   const bool assoc = config.assumeNumericAssociative;
   const bool unsafeIdent = config.allowUnsafeFpIdentities;
+  // Without the caller's no-alias promise, reference/pointer/unknown roots may
+  // denote one another; the passes that compare a read against a write set have
+  // to treat them as such (ir/location.h).
+  const bool crossAliasable = !config.noAlias;
 
   auto base = [this](std::unique_ptr<Pass> pass) {
     // `stage` is meaningful only on a gap step.
@@ -29,7 +33,7 @@ PipelineBuilder::PipelineBuilder(const CSEConfig& config, bool enableRecombine) 
     _steps.push_back(Step{/*gap=*/true, stage, nullptr});
   };
 
-  base(createLoopUnrollPass());
+  base(createLoopUnrollPass(64, crossAliasable));
   gap(PipelineStage::AfterUnroll);
   base(createConstantFoldPass());
   base(createAlgebraicSimplifyPass(comm, assoc, unsafeIdent,
@@ -44,9 +48,9 @@ PipelineBuilder::PipelineBuilder(const CSEConfig& config, bool enableRecombine) 
   }
   // Hoist what is invariant in a loop that survived unrolling, after the
   // algebraic form has settled and before CSE can share the hoisted temporary.
-  base(createLICMPass());
+  base(createLICMPass(crossAliasable));
   gap(PipelineStage::BeforeCSE);
-  base(createCSEPass());
+  base(createCSEPass(crossAliasable));
   // Factoring a common multiplicand out of a sum is a floating-point regrouping
   // (`a*x + a*y -> a*(x+y)` rounds differently), so like Reassociate it requires
   // allowFpReassoc. Division is excluded separately inside the pass.
@@ -58,7 +62,7 @@ PipelineBuilder::PipelineBuilder(const CSEConfig& config, bool enableRecombine) 
   }
   gap(PipelineStage::AfterCSE);
   gap(PipelineStage::BeforeValueProp);
-  base(createValuePropPass());
+  base(createValuePropPass(crossAliasable));
   base(createDCEPass());
   gap(PipelineStage::BeforeCleanup);
   // The chained-additive merge drops a leading zero, so it carries the same

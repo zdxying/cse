@@ -151,7 +151,7 @@ void collectDeclClasses(StmtIR* stmt,
     }
     case StmtIRKind::VarDecl: {
       auto* d = static_cast<VarDeclIR*>(stmt);
-      if (!d->name.empty()) out[d->name] = classifyDeclaredType(d->type);
+      if (!d->name.empty()) out[d->name] = d->aliasClass;
       break;
     }
     // These kinds declare nothing (VarDecl is handled above).
@@ -343,7 +343,7 @@ bool pruneBlock(BlockIR* block, IRModule& mod, bool allowUnsafeFpIdentities) {
     // pointer parameter is not -- that is the aliasing case this gate exists
     // for.
     for (const auto& param : mod.funcSig.params) {
-      if (classifyDeclaredType(param.type) == AliasClass::PrivateLocal)
+      if (param.aliasClass == AliasClass::PrivateLocal)
         declClasses[param.name] = AliasClass::PrivateLocal;
     }
     if (combineChainedVarDeclAssignments(block, mod, declClasses)) {

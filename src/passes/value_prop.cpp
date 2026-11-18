@@ -214,7 +214,8 @@ void ValuePropPass::run(IRModule& module) {
   // also counts as a write of its referent. Used both to protect a variable
   // from being inlined itself and, via initDepsStable, to reject initializers
   // that read a variable which is written somewhere.
-  AliasInfo aliases = AliasInfo::build(module.body.get());
+  AliasInfo aliases = AliasInfo::build(module.body.get(), &module.funcSig,
+                                       _crossAliasable);
   LocationSet reassigned = aliases.writtenBy(module.body.get());
 
   // The written *names*, for the by-name "must not inline" test. A wildcard

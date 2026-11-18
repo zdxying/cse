@@ -22,16 +22,23 @@ namespace cse {
 //
 // The pass moves computation across statements, so it builds an AliasInfo and
 // declares `crossesStatements()`. Only loops directly inside a Block are
-// handled: a single-statement loop body has no preheader to hoist into.
+// handled; a single-statement body uses the parent Block as preheader.
+// The default assumes roots may alias; the pipeline passes false only
+// for CSEConfig::noAlias.
 class LICMPass : public Pass {
  public:
+  explicit LICMPass(bool crossAliasable = true)
+      : _crossAliasable(crossAliasable) {}
   std::string name() const override { return "LICM"; }
   void run(IRModule& module) override;
   bool crossesStatements() const override { return true; }
+
+ private:
+  bool _crossAliasable;
 };
 
-inline std::unique_ptr<Pass> createLICMPass() {
-  return std::make_unique<LICMPass>();
+inline std::unique_ptr<Pass> createLICMPass(bool crossAliasable = true) {
+  return std::make_unique<LICMPass>(crossAliasable);
 }
 
 }  // namespace cse

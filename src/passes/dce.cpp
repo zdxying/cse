@@ -40,10 +40,17 @@ namespace {
 // object and `double& r = v; r = 1.0;` writes whatever `r` binds. Both were
 // treated as owned, so the store looked dead and was deleted. A pointer is
 // different -- reassigning the pointer itself only changes the local copy, so
-// it stays owned. `classifyDeclaredType` (ir/location.h) owns the classification;
-// only the *reference* class names storage this function does not own.
-bool isPrivateStorage(const std::string& type) {
-  return classifyDeclaredType(type) != AliasClass::Reference;
+// it stays owned. An *unknown* type (a typedef for `double&`, say) may be a
+// reference, so it cannot be proven owned either: `void sf(RealRef r)` lost
+// `r = 1.0` because the spelling carried no `&`.
+// `IRBuilder::classifyType` (with `ir/alias_class.h`) owns the classification.
+// A class with an effectful `operator=` remains a documented DCE limitation.
+bool isPrivateStorage(AliasClass c) {
+  // A bare pointer/array *variable* is owned like a scalar: element writes
+  // arrive as `targetExpr` and are excluded separately. Globals, the
+  // no-alias marker and unresolved spellings are not owned.
+  return c == AliasClass::PrivateLocal || c == AliasClass::Pointer ||
+         c == AliasClass::Array;
 }
 
 void collectDeclared(const StmtIR* stmt, std::unordered_set<std::string>& out) {
@@ -51,7 +58,11 @@ void collectDeclared(const StmtIR* stmt, std::unordered_set<std::string>& out) {
   switch (stmt->kind) {
     case StmtIRKind::VarDecl: {
       const auto* d = static_cast<const VarDeclIR*>(stmt);
-      if (isPrivateStorage(d->type)) out.insert(d->name);
+      // The dead-store rule assumes a trivial assignment. A class type may
+      // have an `operator=` with observable effects; that pre-existing limit
+      // is documented in ir/alias_class.h rather than paid for by every
+      // profile (FreeLB's T/Vector types would otherwise lose DCE wholesale).
+      if (isPrivateStorage(d->aliasClass)) out.insert(d->name);
       return;
     }
     case StmtIRKind::Block:
@@ -116,7 +127,7 @@ std::unordered_set<std::string> ownedLocals(const IRModule& module) {
     // A reference parameter names the caller's object, not a local copy: a
     // store through it is observable after the call returns. A pointer
     // parameter is a value parameter for this purpose.
-    if (isPrivateStorage(p.type)) owned.insert(p.name);
+    if (isPrivateStorage(p.aliasClass)) owned.insert(p.name);
   }
   collectDeclared(module.body.get(), owned);
   return owned;

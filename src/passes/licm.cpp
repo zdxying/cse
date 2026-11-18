@@ -134,14 +134,16 @@ DAGNode* findCandidateInLoop(ForLoopIR* loop, const HoistCtx& ctx) {
 // every occurrence inside the loop (including a shared occurrence in the init)
 // with that variable.
 void hoistOne(IRModule& module, BlockIR* block, std::size_t index,
-              DAGNode* candidate) {
+              DAGNode* candidate, AliasInfo& aliases) {
   auto* loop = static_cast<ForLoopIR*>(block->stmts[index].get());
 
   auto decl = std::make_unique<VarDeclIR>();
   decl->type = "auto";
+  decl->aliasClass = AliasClass::PrivateLocal;
   decl->name = module.freshName("_licm_" + std::to_string(candidate->id));
   decl->init = candidate;
   DAGNode* temp = module.getVar(decl->name);
+  aliases.notePrivateRoot(decl->name);
 
   replaceRefsInStmt(module, loop, candidate, temp);
   block->stmts.insert(block->stmts.begin() + static_cast<std::ptrdiff_t>(index),
@@ -149,7 +151,7 @@ void hoistOne(IRModule& module, BlockIR* block, std::size_t index,
 }
 
 void hoistFromLoop(IRModule& module, BlockIR* block, std::size_t index,
-                   const AliasInfo& aliases) {
+                   AliasInfo& aliases) {
   auto* loop = static_cast<ForLoopIR*>(block->stmts[index].get());
 
   std::unordered_set<std::string> declared;
@@ -166,16 +168,16 @@ void hoistFromLoop(IRModule& module, BlockIR* block, std::size_t index,
   while (remaining-- > 0) {
     DAGNode* candidate = findCandidateInLoop(loop, ctx);
     if (!candidate) break;
-    hoistOne(module, block, index, candidate);
+    hoistOne(module, block, index, candidate, aliases);
     // The declaration was inserted before the loop; the loop moved one slot
     // right, and its ForLoopIR object is stable (the vector holds unique_ptrs).
     ++index;
   }
 }
 
-void visitNested(IRModule& module, StmtIR* stmt, const AliasInfo& aliases);
+void visitNested(IRModule& module, StmtIR* stmt, AliasInfo& aliases);
 
-void visitBlock(IRModule& module, BlockIR* block, const AliasInfo& aliases) {
+void visitBlock(IRModule& module, BlockIR* block, AliasInfo& aliases) {
   // Inner scopes first, so an invariant hoisted out of an inner loop can then
   // be considered by an enclosing loop.
   for (auto& stmt : block->stmts) visitNested(module, stmt.get(), aliases);
@@ -188,7 +190,7 @@ void visitBlock(IRModule& module, BlockIR* block, const AliasInfo& aliases) {
   }
 }
 
-void visitNested(IRModule& module, StmtIR* stmt, const AliasInfo& aliases) {
+void visitNested(IRModule& module, StmtIR* stmt, AliasInfo& aliases) {
   if (!stmt) return;
   switch (stmt->kind) {
     case StmtIRKind::Block:
@@ -196,7 +198,8 @@ void visitNested(IRModule& module, StmtIR* stmt, const AliasInfo& aliases) {
       break;
     case StmtIRKind::ForLoop:
       // The loop's own body may be a block with more loops. The loop itself is
-      // hoisted by its parent Block (a single-statement body has no preheader).
+      // hoisted by its parent Block (a single-statement body uses the parent
+      // Block as preheader).
       visitNested(module, static_cast<ForLoopIR*>(stmt)->body.get(), aliases);
       break;
     case StmtIRKind::IfElse: {
@@ -217,7 +220,8 @@ void visitNested(IRModule& module, StmtIR* stmt, const AliasInfo& aliases) {
 
 void LICMPass::run(IRModule& module) {
   if (!module.body || module.body->kind != StmtIRKind::Block) return;
-  AliasInfo aliases = AliasInfo::build(module.body.get());
+  AliasInfo aliases = AliasInfo::build(module.body.get(), &module.funcSig,
+                                       _crossAliasable);
   visitBlock(module, static_cast<BlockIR*>(module.body.get()), aliases);
 }
 

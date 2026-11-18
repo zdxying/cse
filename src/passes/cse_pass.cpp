@@ -217,7 +217,8 @@ void CSEPass::run(IRModule& module) {
   // Reference aliases for the whole function: a write through a reference local
   // also writes its referent, so an extraction reading the referent is not
   // hoisted across it (ir/location.h).
-  AliasInfo aliases = AliasInfo::build(root);
+  AliasInfo aliases =
+      AliasInfo::build(root, &module.funcSig, _crossAliasable);
 
   // The extraction loop used to rescan every statement several times per
   // extracted candidate (node sets, nested/guarded sets, write sets, then a
@@ -253,10 +254,29 @@ void CSEPass::run(IRModule& module) {
   std::unordered_set<DAGNode*> guardedNodes;
   auto rebuildGuarded = [&]() {
     guardedNodes.clear();
-    for (auto& s : block->stmts) {
-      if (s->kind == StmtIRKind::ForLoop || s->kind == StmtIRKind::IfElse)
-        continue;  // statement-level nesting already covers these
-      forEachExpr(s.get(), [&](DAGNode*& e) {
+    // A loop's cond/update and an if's branches are statement-level nested;
+    // they never reach this set. An if's *condition* runs only when control
+    // reaches the if, and its lazy operators short-circuit exactly like the
+    // ones in an ordinary expression -- `if (p && (10 / k))` must not hoist the
+    // division unconditionally. Mark the whole condition tree guarded;
+    // `isSpeculatable` still admits a pure product. A bare `{ }` block runs
+    // unconditionally, so its statements are top-level for this purpose.
+    std::vector<StmtIR*> work;
+    for (auto& s : block->stmts) work.push_back(s.get());
+    while (!work.empty()) {
+      StmtIR* s = work.back();
+      work.pop_back();
+      if (s->kind == StmtIRKind::IfElse) {
+        collectExprNodes(static_cast<IfElseIR*>(s)->cond, guardedNodes);
+        continue;
+      }
+      if (s->kind == StmtIRKind::ForLoop) continue;  // nested already covers it
+      if (s->kind == StmtIRKind::Block) {
+        for (auto& sub : static_cast<BlockIR*>(s)->stmts)
+          work.push_back(sub.get());
+        continue;
+      }
+      forEachExpr(s, [&](DAGNode*& e) {
         collectGuardedExprNodes(e, guardedNodes);
       });
     }
@@ -322,12 +342,18 @@ void CSEPass::run(IRModule& module) {
           "_cse_" + std::to_string(iteration) + "_" +
           std::to_string(target->id));
 
-      // Create the variable node (via getVar for proper caching)
+      // Create the variable node (via getVar for proper caching). The alias
+      // info was built before this declaration existed, so tell it that the
+      // fresh temporary is private storage -- otherwise the next candidate
+      // would treat the name as an unmodeled external root and refuse to share
+      // anything that reads it.
       DAGNode* varNode = module.getVar(varName);
+      aliases.notePrivateRoot(varName);
 
       // Create VarDecl for the extracted expression
       auto decl = std::make_unique<VarDeclIR>();
       decl->type = "auto";
+      decl->aliasClass = AliasClass::PrivateLocal;
       decl->name = varName;
       decl->init = target;
 

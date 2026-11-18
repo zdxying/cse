@@ -53,6 +53,7 @@ std::unique_ptr<StmtIR> cloneStmt(const StmtIR* stmt) {
       // where a cloned in-loop array declaration failed to compile.
       out->arrayBounds = d->arrayBounds;
       out->init = d->init;
+      out->aliasClass = d->aliasClass;
       return out;
     }
     case StmtIRKind::ExprStmt: {
@@ -438,6 +439,269 @@ void inlineLocalDecls(IRModule& mod, StmtIR* stmt,
   }
 }
 
+// The counter's declared type without the surrounding whitespace parseType may
+// leave. This is deliberately not `numericKindOfType`: that classifier folds
+// `int` and `unsigned` into one `Int` kind, which is exactly the distinction a
+// substituted literal must keep.
+std::string counterTypeName(const std::string& type) {
+  const size_t begin = type.find_first_not_of(" \t");
+  if (begin == std::string::npos) return std::string();
+  const size_t end = type.find_last_not_of(" \t");
+  return type.substr(begin, end - begin + 1);
+}
+
+// Is `text` an unsuffixed decimal integer literal? Such a literal deduces
+// `int` under `auto`, so an `auto` counter initialised this way is an `int`
+// counter and the plain integer constants below reproduce it.
+bool isPlainDecimalInteger(const std::string& text) {
+  if (text.empty()) return false;
+  for (char ch : text)
+    if (ch < '0' || ch > '9') return false;
+  return true;
+}
+
+// Is the declaration's type spelled entirely with fundamental-type keywords?
+//
+// Only such a type can be named in an emitted cast. A typedef (`size_t`, a
+// project alias) is declared outside the region, and region extraction drops
+// the include/using that declares it -- `(size_t)0` in the output would then
+// name a type the emitted region does not declare. `size_t` counters keep the
+// plain integer constants they got before (their values are the same; a body
+// that subtracts from them is the residual risk, see the fixture notes).
+bool isFundamentalType(const std::string& type) {
+  // Standard scalar typedefs whose spelling is available wherever the source
+  // used it; a project typedef (`u32`) is not, and is rejected below.
+  static const char* kAliases[] = {
+      "size_t",   "ptrdiff_t", "intptr_t",  "uintptr_t",
+      "int8_t",   "int16_t",   "int32_t",   "int64_t",
+      "uint8_t",  "uint16_t",  "uint32_t",  "uint64_t"};
+  std::string spelling = type;
+  if (spelling.rfind("std::", 0) == 0) spelling = spelling.substr(5);
+  for (const char* a : kAliases)
+    if (spelling == a) return true;
+  std::string word;
+  for (size_t i = 0; i <= spelling.size(); ++i) {
+    const char ch = i < spelling.size() ? spelling[i] : ' ';
+    if (ch == ' ' || ch == '\t') {
+      if (word.empty()) continue;
+      if (word != "unsigned" && word != "signed" && word != "int" &&
+          word != "long" && word != "short" && word != "char" &&
+          word != "float" && word != "double")
+        return false;
+      word.clear();
+    } else {
+      word.push_back(ch);
+    }
+  }
+  return true;
+}
+
+bool isUnsignedCounterType(const std::string& type) {
+  static const char* kUnsignedAliases[] = {
+      "size_t",   "uintptr_t", "uint8_t", "uint16_t",
+      "uint32_t", "uint64_t"};
+  std::string spelling = type;
+  if (spelling.rfind("std::", 0) == 0) spelling = spelling.substr(5);
+  for (const char* a : kUnsignedAliases)
+    if (spelling == a) return true;
+  std::string word;
+  for (char ch : spelling) {
+    if (ch == ' ' || ch == '\t') {
+      if (word == "unsigned") return true;
+      word.clear();
+    } else {
+      word.push_back(ch);
+    }
+  }
+  return word == "unsigned";
+}
+
+// The node that replaces the counter in one unrolled iteration.
+//
+// It must denote the same *type* the counter has, not an `int`.
+// `for (double i = 2; i < 4; ++i) s += 4 / i;` is `4.0/2 + 4.0/3` (3.33...),
+// while an integer literal turns each term into an integer division (3). An
+// `unsigned` counter wraps (`i - 5` is huge, not -5), and a `float` counter
+// keeps float precision, so an `int` literal is wrong there too. A cast to the
+// declared type reproduces the prvalue a read of the counter denotes. `int`
+// needs no cast, `auto` was checked above to denote an `int`, and a typedef
+// keeps the plain constant because its name cannot be emitted safely.
+DAGNode* counterValue(IRModule& mod, const std::string& type, int value) {
+  DAGNode* literal = mod.createConst(value, std::to_string(value));
+  if (type.empty() || type == "int" || type == "auto" ||
+      !isFundamentalType(type))
+    return literal;
+  return mod.createCast(type, literal);
+}
+
+// Does substituting this integral counter need two spellings: the declared type
+// in a kind-sensitive operation, and a plain integer everywhere else?
+//
+// The declared type is only observable where it changes the value (see
+// kindSensitiveOp): `i - 5` wraps on an unsigned counter, and `4 / i` is integer
+// or floating division depending on i's type. Everywhere else -- an index, a
+// call argument, a comparison, an assignment -- the plain value is the same
+// number, and the emitted FreeLB header must keep it a plain number because its
+// consumers parse `cell[0]`, `latset::c<...>(3)` and `if (i == 0)` as numbers.
+// Floating counters are typed everywhere: an argument's type selects the
+// overload, and an index cannot be floating.
+bool splitsCounterValue(const std::string& type) {
+  return type != "int" && type != "auto" && isFundamentalType(type) &&
+         numericKindOfType(type) == NumericKind::Int;
+}
+
+// Does the *type* of this operator's operands decide the value it computes?
+//
+// Arithmetic and bitwise operators do: on an `unsigned` counter `i - 5` wraps,
+// `i / 2` is unsigned division, and `-i` wraps again, while an integer literal
+// makes each of them signed. Comparisons, logical operators, assignments and
+// materialisations produce a value whose type is fixed, so a plain integer
+// operand denotes the same value there.
+bool kindSensitiveOp(OpCode op) {
+  switch (op) {
+    case OpCode::Add:
+    case OpCode::Sub:
+    case OpCode::Mul:
+    case OpCode::Div:
+    case OpCode::Mod:
+    case OpCode::Shl:
+    case OpCode::Shr:
+    case OpCode::BitAnd:
+    case OpCode::BitOr:
+    case OpCode::BitXor:
+    case OpCode::Neg:
+    case OpCode::Pos:
+    case OpCode::BitNot:
+      return true;
+    // partial: every other code either fixes its result type (comparisons,
+    // `&&`/`||`, `?:`) or is not an operator over a value (None, Assign,
+    // Inc/Dec).
+    default:
+      return false;
+  }
+}
+
+// Replace the counter inside one expression. `typedSlot` says the slot's result
+// type can change the enclosing computation (an arithmetic operand); elsewhere
+// the plain integer is used, which keeps the generated header free of casts in
+// the positions FreeLB consumes as numbers (`cell[0]`, `latset::c<...>(3)`,
+// `if (i == 0)`).
+DAGNode* substituteCounterExpr(IRModule& mod, DAGNode* e,
+                               const std::string& name, DAGNode* plain,
+                               DAGNode* typed, bool typedSlot) {
+  if (!e) return nullptr;
+  if (e->kind == NodeKind::Variable && e->name == name)
+    return typedSlot ? typed : plain;
+  if (e->operands.empty()) return e;
+  std::vector<DAGNode*> ops;
+  ops.reserve(e->operands.size());
+  bool changed = false;
+  for (size_t i = 0; i < e->operands.size(); ++i) {
+    bool childTyped = false;
+    if (e->kind == NodeKind::Ternary) {
+      // The condition is contextually converted; an arm's type is the
+      // ternary's result type, so it matters when the ternary does.
+      childTyped = i > 0 && typedSlot;
+    } else {
+      childTyped = kindSensitiveOp(e->op);
+    }
+    DAGNode* r = substituteCounterExpr(mod, e->operands[i], name, plain, typed,
+                                       childTyped);
+    ops.push_back(r);
+    if (r != e->operands[i]) changed = true;
+  }
+  if (!changed) return e;
+  return rebuildWithOperands(mod, e, ops);
+}
+
+// An `auto` declaration's type is deduced from its initializer, so the
+// counter substitution there must keep the counter's declared type. A plain
+// integer would turn `auto t = i` for a double counter into an int and
+// change every later use of `t`.
+void substituteCounterAutoInits(IRModule& mod, StmtIR* stmt,
+                                const std::string& name, DAGNode* typed) {
+  if (!stmt) return;
+  switch (stmt->kind) {
+    case StmtIRKind::Block:
+      for (auto& sub : static_cast<BlockIR*>(stmt)->stmts)
+        substituteCounterAutoInits(mod, sub.get(), name, typed);
+      break;
+    case StmtIRKind::IfElse: {
+      auto* ie = static_cast<IfElseIR*>(stmt);
+      substituteCounterAutoInits(mod, ie->thenBranch.get(), name, typed);
+      substituteCounterAutoInits(mod, ie->elseBranch.get(), name, typed);
+      break;
+    }
+    case StmtIRKind::ForLoop: {
+      auto* f = static_cast<ForLoopIR*>(stmt);
+      substituteCounterAutoInits(mod, f->init.get(), name, typed);
+      substituteCounterAutoInits(mod, f->body.get(), name, typed);
+      break;
+    }
+    case StmtIRKind::VarDecl: {
+      auto* d = static_cast<VarDeclIR*>(stmt);
+      if ((d->type == "auto" || d->type == "decltype(auto)") && d->init)
+        d->init = substituteCounterExpr(mod, d->init, name, typed, typed,
+                                        /*typedSlot=*/true);
+      break;
+    }
+    default:  // partial: only statements that own a declaration initializer
+      break;
+  }
+}
+
+// Replace every read of the counter in a statement tree. A whole slot (an
+// assignment's value, a return expression) converts its value to the
+// destination type, so it takes the plain constant; an `auto` initializer is
+// the exception handled above.
+void substituteCounterStmt(IRModule& mod, StmtIR* stmt,
+                           const std::string& name, DAGNode* plain,
+                           DAGNode* typed) {
+  substituteCounterAutoInits(mod, stmt, name, typed);
+  forEachExprDeep(stmt, [&](DAGNode*& e) {
+    e = substituteCounterExpr(mod, e, name, plain, typed, /*typedSlot=*/false);
+  });
+}
+
+bool isNegativeConstantExpr(DAGNode* n) {
+  if (!n) return false;
+  if (n->kind == NodeKind::Constant) return n->constVal < 0;
+  if (n->kind == NodeKind::UnaryOp && n->operands.size() == 1 &&
+      n->op == OpCode::Neg)
+    return !isNegativeConstantExpr(n->operands[0]);
+  return false;
+}
+
+bool hasNegativeComparisonExpr(DAGNode* e, const std::string& name) {
+  if (!e) return false;
+  if (e->kind == NodeKind::BinaryOp && e->operands.size() == 2) {
+    const OpCode op = e->op;
+    const bool comparison =
+        op == OpCode::Lt || op == OpCode::Le || op == OpCode::Gt ||
+        op == OpCode::Ge || op == OpCode::Eq || op == OpCode::Ne;
+    if (comparison) {
+      DAGNode* a = e->operands[0];
+      DAGNode* b = e->operands[1];
+      if ((a->kind == NodeKind::Variable && a->name == name &&
+           isNegativeConstantExpr(b)) ||
+          (b->kind == NodeKind::Variable && b->name == name &&
+           isNegativeConstantExpr(a)))
+        return true;
+    }
+  }
+  for (DAGNode* child : e->operands)
+    if (hasNegativeComparisonExpr(child, name)) return true;
+  return false;
+}
+
+bool hasNegativeComparison(StmtIR* stmt, const std::string& name) {
+  bool found = false;
+  forEachExprDeep(stmt, [&](DAGNode*& e) {
+    if (!found && hasNegativeComparisonExpr(e, name)) found = true;
+  });
+  return found;
+}
+
 // Match `for (i = 0; i < N; ++i)` / `for (i = 0; i < N; i += 1)`.
 //
 // `outsideUses`, when non-null, maps a name to how many times it is read
@@ -450,6 +714,36 @@ bool matchCountedLoop(ForLoopIR* f, int maxUnroll, std::string& var,
   if (!f->init || f->init->kind != StmtIRKind::VarDecl) return false;
   auto* d = static_cast<VarDeclIR*>(f->init.get());
   if (d->name.empty()) return false;
+  // The counter's declared type is part of the substitution (see counterValue).
+  // An `auto` counter cannot be named in a cast, so it is unrollable only when
+  // its initializer is an unsuffixed integer literal -- the case where `auto`
+  // deduces exactly the `int` that the plain constants already denote. An
+  // `auto i = 0u` counter (unsigned) must be left alone rather than silently
+  // given the initializer's rounded value as an `int`.
+  const std::string type = counterTypeName(d->type);
+  if (type.empty()) return false;
+  // Only a provable signed integral or floating counter is unrolled. `bool`
+  // (no `++` in C++17), unsigned/`size_t` (wraparound), `char` (implementation
+  // signedness) and typedefs whose spelling cannot be emitted are refused.
+  auto hasWord = [&type](const char* word) {
+    std::string cur;
+    for (size_t i = 0; i <= type.size(); ++i) {
+      const char ch = i < type.size() ? type[i] : ' ';
+      if (ch == ' ' || ch == '\t') {
+        if (cur == word) return true;
+        cur.clear();
+      } else {
+        cur.push_back(ch);
+      }
+    }
+    return false;
+  };
+  if (type != "auto" && !isFundamentalType(type)) return false;
+  if (hasWord("bool") || hasWord("char")) return false;
+  if (type == "auto" &&
+      !(d->init && d->init->kind == NodeKind::Constant &&
+        isPlainDecimalInteger(d->init->numText)))
+    return false;
   if (d->init && d->init->kind != NodeKind::Constant) return false;
   // The start must be integral too: `for (double i = 0.5; i < 3; ++i)` is not
   // the same loop as `for (i = 0; ...)`, and truncating the start silently
@@ -514,6 +808,13 @@ bool matchCountedLoop(ForLoopIR* f, int maxUnroll, std::string& var,
     if (it != outsideUses->end() && it->second > 0) return false;
   }
 
+  // An unsigned counter compared with a negative constant means an unsigned
+  // conversion (`i < -1` is always false); plain integer substitution would
+  // flip it. These loops are rare; keep them rather than emit a wrong compare.
+  if (isUnsignedCounterType(type) &&
+      hasNegativeComparison(f->body.get(), d->name))
+    return false;
+
   var = d->name;
   start = begin;
   count = n;
@@ -527,14 +828,15 @@ bool matchCountedLoop(ForLoopIR* f, int maxUnroll, std::string& var,
 // not the enclosing loop.
 std::unique_ptr<StmtIR> unrollStmt(
     IRModule& mod, std::unique_ptr<StmtIR> stmt, int maxUnroll,
-    const std::unordered_map<std::string, int>& modUses) {
+    const std::unordered_map<std::string, int>& modUses,
+    bool crossAliasable) {
   if (!stmt) return stmt;
 
   if (stmt->kind == StmtIRKind::Block) {
     auto* b = static_cast<BlockIR*>(stmt.get());
     std::vector<std::unique_ptr<StmtIR>> flat;
     for (auto& s : b->stmts) {
-      auto u = unrollStmt(mod, std::move(s), maxUnroll, modUses);
+      auto u = unrollStmt(mod, std::move(s), maxUnroll, modUses, crossAliasable);
       if (u && u->kind == StmtIRKind::Block) {
         // Splice unrolled loop bodies into the parent so cross-statement CSE
         // sees each iteration as a top-level statement.
@@ -550,8 +852,8 @@ std::unique_ptr<StmtIR> unrollStmt(
 
   if (stmt->kind == StmtIRKind::ForLoop) {
     auto* f = static_cast<ForLoopIR*>(stmt.get());
-    f->init = unrollStmt(mod, std::move(f->init), maxUnroll, modUses);
-    f->body = unrollStmt(mod, std::move(f->body), maxUnroll, modUses);
+    f->init = unrollStmt(mod, std::move(f->init), maxUnroll, modUses, crossAliasable);
+    f->body = unrollStmt(mod, std::move(f->body), maxUnroll, modUses, crossAliasable);
 
     // Rebuild the alias info *here*, on the already-inner-unrolled body: the
     // inner unroll introduced fresh names (`r__u0 = x__u0`), and an AliasInfo
@@ -559,7 +861,8 @@ std::unique_ptr<StmtIR> unrollStmt(
     // missed the `r__u0 -> x__u0` edge, so `x__u0` looked never-reassigned and
     // its constant initializer was inlined into the reference binding
     // (`double& r__u0__u0 = 0.5;`).
-    AliasInfo aliases = AliasInfo::build(f);
+    AliasInfo aliases =
+        AliasInfo::build(f, &mod.funcSig, crossAliasable);
 
     std::string var;
     int start = 0, count = 0;
@@ -631,10 +934,15 @@ std::unique_ptr<StmtIR> unrollStmt(
     }
 
     auto block = std::make_unique<BlockIR>();
+    const std::string counterType =
+        counterTypeName(static_cast<VarDeclIR*>(f->init.get())->type);
     for (int i = start; i < count; ++i) {
       auto clone = cloneStmt(f->body.get());
-      DAGNode* c = mod.createConst(i, std::to_string(i));
-      substituteStmt(mod, clone.get(), var, c);
+      DAGNode* typed = counterValue(mod, counterType, i);
+      DAGNode* plain = splitsCounterValue(counterType)
+                           ? mod.createConst(i, std::to_string(i))
+                           : typed;
+      substituteCounterStmt(mod, clone.get(), var, plain, typed);
       // Give each iteration its own impure loads / calls.
       freshenStmt(mod, clone.get());
       // Rename mutable/impure body locals so iterations do not alias. The new
@@ -652,7 +960,8 @@ std::unique_ptr<StmtIR> unrollStmt(
     // Unroll loops newly exposed by substituting this loop's variable
     // (e.g. a triangular inner loop whose start depended on the outer var).
     // Recompute use counts: locals were renamed above, so the outer map is stale.
-    return unrollStmt(mod, std::move(block), maxUnroll, modUses);
+    return unrollStmt(mod, std::move(block), maxUnroll, modUses,
+                      crossAliasable);
   }
 
   return stmt;
@@ -664,7 +973,8 @@ void LoopUnrollPass::run(IRModule& module) {
   if (!module.body) return;
   const auto modUses = countReadNames(module.body.get());
   module.body =
-      unrollStmt(module, std::move(module.body), _maxUnroll, modUses);
+      unrollStmt(module, std::move(module.body), _maxUnroll, modUses,
+                 _crossAliasable);
 }
 
 }  // namespace cse
