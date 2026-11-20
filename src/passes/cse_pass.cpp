@@ -290,7 +290,17 @@ void CSEPass::run(IRModule& module) {
   // (150 shared products produced only 100 temporaries), so the result depended
   // on how many times the pipeline ran.
   const int maxIterations = 1 + countNonLeafNodes(block);
+
+  // Bound the node pool as well as the iteration count. Each extraction
+  // rebuilds the affected parent chains, and the pool never shrinks, so a
+  // shared additive chain (a few thousand candidates, each rebuilding a long
+  // chain) allocated hundreds of thousands of nodes and churned for seconds
+  // even though the structural bound was "only" a few thousand iterations.
+  // Past the allowance the pass stops extracting; the region is still emitted
+  // with the sharing it has.
+  const std::size_t nodeBudget = module.nodeCount() + 65536;
   for (int iteration = 0; iteration < maxIterations; ++iteration) {
+    if (module.nodeCount() > nodeBudget) break;
     struct CSECandidate {
       DAGNode* node;
       std::vector<size_t> stmts;

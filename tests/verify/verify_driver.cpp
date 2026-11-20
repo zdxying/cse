@@ -293,6 +293,50 @@ int main() {
            "i. the skip reason is routed to the diagnostics stream");
   }
 
+  // j. The expansion budget is a per-region refusal: a region whose optimized
+  // IR would exceed it is passed through unchanged and reported with the stable
+  // CSE-REGION-BUDGET code. A caller lowers the limits through OptimizeOptions;
+  // the normal budget leaves this source optimized.
+  {
+    const std::string source = "double f(double a) { return (a + a) + (a + a); }";
+    cse::driver::OptimizeOptions options;
+    options.config = config;
+    options.budget.maxEmittedRefs = 2;
+    cse::driver::OptimizeResult result =
+        cse::driver::optimizeRegion(source, options);
+    expect(result.outcome == cse::driver::RegionOutcome::SkippedUnsupported,
+           "j. an over-budget region is skipped");
+    expect(result.code == source, "j. an over-budget region passes through");
+    expect(result.skipReason.find("CSE-REGION-BUDGET") != std::string::npos,
+           "j. the budget skip carries a stable code");
+    expect(result.functionCosts.empty() && result.costAfter.flops == 0,
+           "j. a skipped region reports no partial cost");
+  }
+
+  // k. The file driver counts an over-budget region in the existing
+  // skipped-unsupported bucket: exit 0, source preserved, reason routed.
+  {
+    const std::string source =
+        "//@cse\n"
+        "double f(double a) { return (a + a) + (a + a); }\n";
+    cse::driver::FileOptions options;
+    options.inputPath = "driver_budget.cpp";
+    options.optimize.config = config;
+    options.optimize.budget.maxEmittedRefs = 2;
+    std::ostringstream diag;
+    options.diagnostics = &diag;
+    cse::driver::FileResult result =
+        cse::driver::optimizeFile(source, options);
+    expect(result.exitCode == 0 && result.hasOutput,
+           "k. an over-budget region is a legal no-op (exit 0)");
+    expect(result.unsupportedRegions == 1 && result.optimizedRegions == 0,
+           "k. the file driver counts it as skipped-unsupported");
+    expect(result.output == source,
+           "k. an over-budget region is passed through unchanged");
+    expect(diag.str().find("CSE-REGION-BUDGET") != std::string::npos,
+           "k. the budget reason reaches the diagnostics stream");
+  }
+
   if (failures == 0) std::printf("ALL DRIVER CHECKS PASSED\n");
   return failures == 0 ? 0 : 1;
 }

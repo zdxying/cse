@@ -118,7 +118,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   与 trip-count 溢出都计入 `unknownLoops`）、
   `verify_pipeline_order`（默认管线的 stage 顺序契约：精确比对 pass 名，
   覆盖具名 stage 注入与 `allowFpReassoc` 对 `Reassociate`/`ExprRecombine` 的门控）、
-  `verify_driver`（核心 region 驱动：不依赖插件即可完成 parse → pipeline → emit、
+  `verify_driver`（核心 region 驱动：含扩展预算的透传契约——低预算区域
+  `SkippedUnsupported` + `CSE-REGION-BUDGET` + 原样输出 + 不报部分成本，文件驱动计入
+  skipped-unsupported 且退出 0；不依赖插件即可完成 parse → pipeline → emit、
   stage 工厂按 module 调用、成本条目与函数对应、unsupported 透传、解析错误带
   诊断 code、重复运行逐字节一致；指令区域与混合顶层类别必须跳过）、
   `verify_alias_classes`（区域外 typedef 的引用/指针别名：CSE/ValueProp/LICM/DCE 必须跨写失效）、

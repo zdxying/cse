@@ -34,6 +34,7 @@ PUBLIC = {
     "cse.h",
     "analysis/cost_model.h",
     "analysis/effects.h",
+    "analysis/expansion.h",
     "analysis/purity.h",
     "backend/codegen.h",
     "config/cse_config.h",

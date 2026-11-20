@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "../analysis/expansion.h"
 #include "../config/cse_config.h"
 #include "pass.h"
 
@@ -37,6 +38,17 @@ class PassManager {
     return _effectViolations;
   }
 
+  // Expansion budget: when set, every pass is followed by a saturating
+  // measurement and the run stops at the first violation. The driver enables
+  // this per region; the pass-contract and idempotence oracles drive
+  // PassManager directly and keep the historical unbounded behaviour.
+  void setBudget(const ExpansionBudget& budget) {
+    _budget = budget;
+    _checkBudget = true;
+  }
+  bool budgetExceeded() const { return _budgetExceeded; }
+  const std::string& budgetDetail() const { return _budgetDetail; }
+
   // Create a default pass pipeline.
   // config: semantic/safety settings (algebraic assumptions, purity, aliasing).
   // enableRecombine: whether to enable expression recombination
@@ -60,6 +72,10 @@ class PassManager {
   std::vector<std::unique_ptr<Pass>> _passes;
   bool _checkEffects = false;
   std::vector<std::string> _effectViolations;
+  bool _checkBudget = false;
+  bool _budgetExceeded = false;
+  std::string _budgetDetail;
+  ExpansionBudget _budget;
 };
 
 }  // namespace cse

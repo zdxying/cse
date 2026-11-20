@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "../analysis/cost_model.h"
+#include "../analysis/expansion.h"
 #include "../config/cse_config.h"
 #include "../passes/pipeline.h"
 
@@ -15,7 +16,8 @@ namespace cse::driver {
 // and from "could not read it".
 enum class RegionOutcome {
   Optimized,           // parsed and regenerated (possibly legally unchanged)
-  SkippedUnsupported,  // marked, but holds nothing this tool can model
+  SkippedUnsupported,  // marked, but holds nothing this tool can model, or the
+                       // optimized IR exceeds the expansion budget
   SkippedUnparseable,  // the frontend rejected the region
   AbortInternal,       // a non-frontend failure: an internal invariant broke
 };
@@ -45,6 +47,11 @@ struct OptimizeOptions {
   bool dumpIR = false;
   bool verify = false;
   std::vector<StagePass> stagePasses;
+  // Per-function expansion budget. A function whose optimized IR would exceed
+  // it makes the whole region pass through unchanged and be reported as
+  // SkippedUnsupported with a CSE-REGION-BUDGET reason (a legal no-op, exit 0).
+  // The default is generous; a caller can lower it to bound pathological input.
+  ExpansionBudget budget;
 };
 
 struct OptimizeResult {

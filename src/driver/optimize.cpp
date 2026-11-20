@@ -65,11 +65,20 @@ std::string mixedNamespaceCategories(const NamespaceDef& ns) {
   return "namespace " + ns.name + " (" + list + ")";
 }
 
+// Set when any function of a region exceeds its expansion budget. The region is
+// then passed through unchanged; partial output from earlier functions is
+// discarded by optimizeRegion.
+struct BudgetStatus {
+  bool exceeded = false;
+  std::string reason;
+};
+
 // Build, run and cost one module. Both source functions and struct methods go
 // through here, so the pipeline shape, the effect check and the before/after
 // accounting cannot drift between them.
 void runPipeline(IRModule& module, const std::string& name,
-                 const OptimizeOptions& options, OptimizeResult& result) {
+                 const OptimizeOptions& options, OptimizeResult& result,
+                 BudgetStatus& budget) {
   if (options.collectCost) {
     const CostResult before = analyzeCost(module, &options.config);
     result.costBefore += before;
@@ -82,7 +91,13 @@ void runPipeline(IRModule& module, const std::string& name,
   }
   auto pm = pipeline.build();
   pm.setCheckEffects(options.verify);
+  pm.setBudget(options.budget);
   pm.runAll(module, options.verbose, options.dumpIR);
+  if (pm.budgetExceeded()) {
+    budget.exceeded = true;
+    budget.reason = pm.budgetDetail();
+    return;
+  }
   for (const auto& violation : pm.effectViolations()) {
     result.violations.push_back(name + ": " + violation);
   }
@@ -97,11 +112,13 @@ void runPipeline(IRModule& module, const std::string& name,
 void optimizeFunctionsAndStructs(
     const std::vector<std::unique_ptr<FunctionDef>>& funcs,
     const std::vector<std::unique_ptr<StructDef>>& structs,
-    const OptimizeOptions& options, OptimizeResult& result) {
+    const OptimizeOptions& options, OptimizeResult& result,
+    BudgetStatus& budget) {
   // Optimize struct methods (each method gets its own IR pipeline). Pure data
   // structs (no methods) are emitted once via `dataStructs` below.
   std::vector<OptimizedStruct> optStructs;
   for (auto& sd : structs) {
+    if (budget.exceeded) return;
     if (sd->methods.empty()) continue;
     OptimizedStruct os;
     os.def = toStructEmitInfo(*sd);
@@ -109,7 +126,9 @@ void optimizeFunctionsAndStructs(
       auto methodMod = std::make_unique<IRModule>();
       IRBuilder builder(methodMod.get(), options.config);
       builder.buildFunction(*method);
-      runPipeline(*methodMod, sd->name + "::" + method->name, options, result);
+      runPipeline(*methodMod, sd->name + "::" + method->name, options, result,
+                  budget);
+      if (budget.exceeded) return;
       os.methodModules.push_back(std::move(methodMod));
     }
     optStructs.push_back(std::move(os));
@@ -126,10 +145,12 @@ void optimizeFunctionsAndStructs(
   // Build IR for each function: AST → DAG-based IR
   bool emitStructs = true;
   for (auto& func : funcs) {
+    if (budget.exceeded) return;
     IRModule module;
     IRBuilder builder(&module, options.config);
     builder.buildFunction(*func);
-    runPipeline(module, func->name, options, result);
+    runPipeline(module, func->name, options, result, budget);
+    if (budget.exceeded) return;
 
     // Generate code (emit struct defs only before first function)
     CodeGen codegen;
@@ -150,7 +171,8 @@ void optimizeFunctionsAndStructs(
   // first function iteration above, so a region that marks a data struct and
   // nothing else used to be dropped from the output entirely -- leaving the
   // file referencing a type that no longer exists.
-  if (funcs.empty() && (!dataStructs.empty() || !optStructs.empty())) {
+  if (!budget.exceeded && funcs.empty() &&
+      (!dataStructs.empty() || !optStructs.empty())) {
     IRModule emptyModule;
     CodeGen codegen;
     result.code += codegen.generate(emptyModule, dataStructs, optStructs);
@@ -254,6 +276,8 @@ OptimizeResult optimizeRegion(const std::string& code,
     result.code += "using " + ud->aliasName + " = " + ud->underlyingType + ";\n";
   }
 
+  BudgetStatus budget;
+
   // Namespaces: emit using declarations and optimize the contained
   // structs/functions, wrapping the result in the namespace.
   for (auto& ns : parsed.namespaces) {
@@ -262,13 +286,30 @@ OptimizeResult optimizeRegion(const std::string& code,
       result.code +=
           "using " + ud->aliasName + " = " + ud->underlyingType + ";\n";
     }
-    optimizeFunctionsAndStructs(ns->functions, ns->structDefs, options, result);
+    optimizeFunctionsAndStructs(ns->functions, ns->structDefs, options, result,
+                                budget);
     result.code += "}\n";
+    if (budget.exceeded) break;
   }
 
   // Top-level structs and functions
-  optimizeFunctionsAndStructs(parsed.functions, parsed.structDefs, options,
-                              result);
+  if (!budget.exceeded) {
+    optimizeFunctionsAndStructs(parsed.functions, parsed.structDefs, options,
+                                result, budget);
+  }
+
+  // The expansion budget is a per-region refusal: partial output from earlier
+  // functions would be neither the source nor a complete optimization, so the
+  // whole region is passed through unchanged. It is a legal no-op (exit 0),
+  // reported with a stable code so it does not look like success.
+  if (budget.exceeded) {
+    result.code = code;
+    result.outcome = RegionOutcome::SkippedUnsupported;
+    result.skipReason = budget.reason;
+    result.costBefore = CostResult{};
+    result.costAfter = CostResult{};
+    result.functionCosts.clear();
+  }
 
   return result;
 }

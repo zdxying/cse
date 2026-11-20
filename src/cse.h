@@ -8,6 +8,7 @@
 
 #include "analysis/cost_model.h"
 #include "analysis/effects.h"
+#include "analysis/expansion.h"
 #include "analysis/purity.h"
 #include "backend/codegen.h"
 #include "config/cse_config.h"

@@ -3,6 +3,7 @@
 #include <iostream>
 
 #include "../analysis/effects.h"
+#include "../analysis/expansion.h"
 
 #include <vector>
 #include "../ir/ir_module.h"
@@ -47,6 +48,23 @@ void PassManager::runAll(IRModule& module, bool verbose, bool dumpIR) {
     if (verbose) {
       std::cerr << (dumpModule(module) == irBefore ? " (no change)" : " (changed)")
                 << "\n";
+    }
+
+    // Check the budget before the effect signature: that walk is itself
+    // recursive and would pay the expansion the budget is about to refuse.
+    if (_checkBudget) {
+      const ExpansionStats stats = measureExpansion(module, _budget);
+      if (stats.exceeded) {
+        _budgetExceeded = true;
+        _budgetDetail =
+            "CSE-REGION-BUDGET: pass " + pass->name() +
+            " left the module over the expansion budget (refs " +
+            std::to_string(stats.emittedRefs) + ", depth " +
+            std::to_string(stats.maxExprDepth) + ", statements " +
+            std::to_string(stats.statements) + ", nodes " +
+            std::to_string(stats.nodes) + ")";
+        return;
+      }
     }
 
     if (_checkEffects) {

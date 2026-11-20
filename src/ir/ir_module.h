@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -146,6 +147,11 @@ class IRModule {
   // catch exactly the class of defect that silently produced wrong code.
   // Compiled out under NDEBUG.
   void verify() const;
+
+  // Number of DAG nodes ever created (the pool never shrinks). Passes use it as
+  // a memory-growth bound; it is not the expanded reference count -- a shared
+  // DAG can have few nodes and exponentially many references.
+  std::size_t nodeCount() const { return _node_pool.size(); }
 
  private:
   // Allocate a node. It is NOT interned: the caller must finish filling it in,
