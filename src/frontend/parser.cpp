@@ -223,9 +223,66 @@ std::string Parser::parseFullType() {
 
 std::unique_ptr<Expr> Parser::parseExpr() {
   enterExpr();
+  // Nested calls (parentheses, arguments, ternary arms) are covered by the
+  // outermost check, which sees the whole tree; checking every level would be
+  // quadratic on a deeply nested expression.
+  const bool topLevel = (_exprDepth == 1);
   auto e = parseAssignment();
   leaveExpr();
+  if (topLevel && e) checkExprDepth(e);
   return e;
+}
+
+void Parser::destroyExprTree(std::unique_ptr<Expr>& root) {
+  std::vector<std::unique_ptr<Expr>> work;
+  if (root) work.push_back(std::move(root));
+  while (!work.empty()) {
+    std::unique_ptr<Expr> e = std::move(work.back());
+    work.pop_back();
+    if (e->lhs) work.push_back(std::move(e->lhs));
+    if (e->rhs) work.push_back(std::move(e->rhs));
+    if (e->operand) work.push_back(std::move(e->operand));
+    if (e->base) work.push_back(std::move(e->base));
+    if (e->cond) work.push_back(std::move(e->cond));
+    if (e->trueExpr) work.push_back(std::move(e->trueExpr));
+    if (e->falseExpr) work.push_back(std::move(e->falseExpr));
+    for (auto& idx : e->indices) work.push_back(std::move(idx));
+    for (auto& arg : e->callArgs) work.push_back(std::move(arg));
+    // `e` dies here with no children; its destructor is now O(1).
+  }
+}
+
+void Parser::checkExprDepth(std::unique_ptr<Expr>& root) {
+  struct Item {
+    const Expr* expr;
+    int depth;
+  };
+  std::vector<Item> stack{{root.get(), 1}};
+  while (!stack.empty()) {
+    Item item = stack.back();
+    stack.pop_back();
+    if (item.depth > kMaxExprDepth) {
+      const SourceLoc loc = item.expr->loc;
+      // Release the already-built (too deep) tree iteratively first; the
+      // recursive destructor would overflow on the same input.
+      destroyExprTree(root);
+      throw CSEError({"parse", "CSE-PARSE-DEPTH", loc.line, loc.col,
+                      "expression nesting exceeds " +
+                          std::to_string(kMaxExprDepth) +
+                          " levels (the region is too deeply nested to parse)"});
+    }
+    const int childDepth = item.depth + 1;
+    const Expr* direct[] = {item.expr->lhs.get(),   item.expr->rhs.get(),
+                            item.expr->operand.get(), item.expr->base.get(),
+                            item.expr->cond.get(),  item.expr->trueExpr.get(),
+                            item.expr->falseExpr.get()};
+    for (const Expr* child : direct)
+      if (child) stack.push_back({child, childDepth});
+    for (const auto& idx : item.expr->indices)
+      if (idx) stack.push_back({idx.get(), childDepth});
+    for (const auto& arg : item.expr->callArgs)
+      if (arg) stack.push_back({arg.get(), childDepth});
+  }
 }
 
 void Parser::enterStmt() {

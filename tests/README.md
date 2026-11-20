@@ -128,7 +128,8 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   函数内 using、`#if 0`、模板别名都必须保守；by-value alias 仍可共享）、
   `verify_type_classification`（`numericKindOfType`/`classifyDeclaredType` 的精确 token 分类，
   `interval`/`intensity` 不得被判成整型，未知拼写按保守别名类处理）、
-  `verify_parse_depth`（512 层上限覆盖一元、赋值链、嵌套块与无花括号 if；500 层括号
+  `verify_parse_depth`（512 层上限覆盖一元、赋值链、嵌套块、无花括号 if，以及循环构建的
+  左结合二元链（512 项通过、513 项拒绝、60k 项在迭代释放后报错）；500 层括号
   可解析、520 层报 `CSE-PARSE-DEPTH`，而不是崩溃）、
   `verify_assign_expression`（值位置赋值表达式必须被 `CSE-BUILD-ASSIGN-EXPR` 拒绝并透传，
   文件驱动计为 unsupported、退出 0；语句级赋值/元素 store/变量 for-update 仍正常）、
@@ -174,8 +175,8 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
    CleanupPass 链及 `-s` 保守性、嵌套清理、链式效果保序、`break`/`continue` 保留、
    循环计数器逃逸、限定名纯度白名单、`<`/`>` 解析后仍优化、预处理指令保真、
    长链收敛（残留声明数为 0 且二次运行输出不变）、效果保序、重命名后 kind 仍在。
-3. 深度与错误隔离：表达式/语句嵌套上限（一元、赋值链、嵌套块、无花括号 if；超限区域透传、
-   `CSE-PARSE-DEPTH`、退出 3）；
+3. 深度与错误隔离：表达式/语句嵌套上限（一元、赋值链、嵌套块、无花括号 if，以及 60k 项
+   平坦二元链；超限区域透传、`CSE-PARSE-DEPTH`、退出 3）；
    `error containment`：一个区域失败不得拖垮整文件（退出 2），全部失败退出 3 且仍产出。
 4. 数值校验器（default + `-s` + `-r`），含预处理指令区域的双档验证。
 5. 库级：config 契约、pipeline 顺序契约、driver 契约、LICM 安全门、counter-prop

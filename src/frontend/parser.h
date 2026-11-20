@@ -81,6 +81,14 @@ class Parser {
   static constexpr int kMaxExprDepth = 512;
   void enterExpr();
   void leaveExpr() { --_exprDepth; }
+  // Left-associative binary chains (`a + b + c + ...`) are built in a loop, so
+  // they never raise `_exprDepth`; the resulting AST can still be arbitrarily
+  // deep, and every later recursive walk would overflow on it. Check the built
+  // tree once per top-level expression, iteratively. On failure the tree is
+  // released iteratively before throwing: its recursive unique_ptr destructor
+  // would overflow on exactly the input this check rejects.
+  void checkExprDepth(std::unique_ptr<Expr>& root);
+  static void destroyExprTree(std::unique_ptr<Expr>& root);
   // The same bound for statement nesting. `parseStmt` is the recursion point:
   // a nested `{ }`, `if` chain or `for` body re-enters it, so 60k nested
   // blocks/ifs used to exhaust the stack before any expression was parsed.

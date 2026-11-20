@@ -1,6 +1,7 @@
 #include "location.h"
 
 #include <cctype>
+#include <limits>
 #include <vector>
 
 #include "stmt_walk.h"
@@ -186,23 +187,42 @@ Location locationOf(DAGNode* n) {
 
 // ===== Read collection =====
 
-void collectReadNames(DAGNode* e, std::unordered_set<std::string>& out) {
-  if (!e) return;
-  if (e->kind == NodeKind::Variable && !e->name.empty()) out.insert(e->name);
-  for (auto* op : e->operands) collectReadNames(op, out);
+// The collectors are iterative with a per-call visited set: the IR is a DAG,
+// and a shared operand chain (`w_k = w_{k-1}+w_{k-1}`) would otherwise be walked
+// once per occurrence -- exponential time -- or overflow the stack on a deep
+// chain. Reads and writes are set-valued, so visiting a node twice adds
+// nothing.
+void collectReadNames(DAGNode* root, std::unordered_set<std::string>& out) {
+  if (!root) return;
+  std::vector<DAGNode*> stack{root};
+  std::unordered_set<DAGNode*> visited;
+  while (!stack.empty()) {
+    DAGNode* e = stack.back();
+    stack.pop_back();
+    if (!visited.insert(e).second) continue;
+    if (e->kind == NodeKind::Variable && !e->name.empty()) out.insert(e->name);
+    for (auto* op : e->operands) stack.push_back(op);
+  }
 }
 
-void collectStableReadNames(DAGNode* e, std::unordered_set<std::string>& out) {
-  if (!e) return;
-  if (e->kind == NodeKind::Variable && !e->name.empty()) out.insert(e->name);
-  for (size_t i = 0; i < e->operands.size(); ++i) {
-    // A call's operand 0 is the callee expression, not storage the call reads:
-    // writing a name that happens to spell the callee (or any other root) does
-    // not change the call. A call through a reassigned function-pointer
-    // variable is impure unless the project registered the callee by name, so
-    // no sharing rewrite depends on this read anyway.
-    if (e->kind == NodeKind::Call && i == 0) continue;
-    collectStableReadNames(e->operands[i], out);
+void collectStableReadNames(DAGNode* root, std::unordered_set<std::string>& out) {
+  if (!root) return;
+  std::vector<DAGNode*> stack{root};
+  std::unordered_set<DAGNode*> visited;
+  while (!stack.empty()) {
+    DAGNode* e = stack.back();
+    stack.pop_back();
+    if (!visited.insert(e).second) continue;
+    if (e->kind == NodeKind::Variable && !e->name.empty()) out.insert(e->name);
+    for (size_t i = 0; i < e->operands.size(); ++i) {
+      // A call's operand 0 is the callee expression, not storage the call reads:
+      // writing a name that happens to spell the callee (or any other root) does
+      // not change the call. A call through a reassigned function-pointer
+      // variable is impure unless the project registered the callee by name, so
+      // no sharing rewrite depends on this read anyway.
+      if (e->kind == NodeKind::Call && i == 0) continue;
+      stack.push_back(e->operands[i]);
+    }
   }
 }
 
@@ -210,10 +230,48 @@ void collectReadNames(StmtIR* stmt, std::unordered_set<std::string>& out) {
   forEachExprDeep(stmt, [&](DAGNode*& e) { collectReadNames(e, out); });
 }
 
-void countReadNames(DAGNode* e, std::unordered_map<std::string, int>& out) {
-  if (!e) return;
-  if (e->kind == NodeKind::Variable) out[e->name]++;
-  for (auto* op : e->operands) countReadNames(op, out);
+// Occurrence counting is *multiplicity*, not a set: a node shared twice under
+// the root is read twice. Walk the DAG once in post-order, then propagate each
+// parent's multiplicity to its operands in reverse post-order. Saturating at
+// INT_MAX keeps a pathological shared DAG from overflowing; the exact count is
+// only used to decide whether a name is read at all and to subtract inside/outer
+// use counts.
+void countReadNames(DAGNode* root, std::unordered_map<std::string, int>& out) {
+  if (!root) return;
+  std::vector<DAGNode*> post;
+  std::unordered_set<DAGNode*> visited;
+  std::unordered_map<DAGNode*, std::size_t> nextOperand;
+  std::vector<DAGNode*> stack{root};
+  visited.insert(root);
+  while (!stack.empty()) {
+    DAGNode* n = stack.back();
+    std::size_t& i = nextOperand[n];
+    if (i < n->operands.size()) {
+      DAGNode* child = n->operands[i++];
+      if (visited.insert(child).second) stack.push_back(child);
+    } else {
+      post.push_back(n);
+      stack.pop_back();
+    }
+  }
+
+  const int kMax = std::numeric_limits<int>::max();
+  std::unordered_map<DAGNode*, int> mult;
+  mult[root] = 1;
+  for (auto it = post.rbegin(); it != post.rend(); ++it) {
+    DAGNode* n = *it;
+    auto m = mult.find(n);
+    if (m == mult.end() || m->second == 0) continue;
+    const int count = m->second;
+    if (n->kind == NodeKind::Variable && !n->name.empty()) {
+      int& c = out[n->name];
+      c = (count > kMax - c) ? kMax : c + count;
+    }
+    for (DAGNode* op : n->operands) {
+      int& v = mult[op];
+      v = (count > kMax - v) ? kMax : v + count;
+    }
+  }
 }
 
 std::unordered_map<std::string, int> countReadNames(StmtIR* root) {
@@ -269,20 +327,27 @@ void collectMentionedNames(StmtIR* stmt, std::unordered_set<std::string>& out) {
 
 // ===== Write collection =====
 
-void collectWriteLocations(DAGNode* e, LocationSet& out) {
-  if (!e) return;
-  if (e->kind == NodeKind::Call && !e->pure) out.addUnknown();
-  if (isIncDec(e) && !e->operands.empty()) {
-    const std::string root = locationRoot(e->operands[0]);
-    if (root.empty()) out.addUnknown();
-    else out.addRoot(root);
-  } else if (e->kind == NodeKind::BinaryOp && e->op == OpCode::Assign &&
-             e->operands.size() == 2) {
-    const std::string root = locationRoot(e->operands[0]);
-    if (root.empty()) out.addUnknown();
-    else out.addRoot(root);
+void collectWriteLocations(DAGNode* root, LocationSet& out) {
+  if (!root) return;
+  std::vector<DAGNode*> stack{root};
+  std::unordered_set<DAGNode*> visited;
+  while (!stack.empty()) {
+    DAGNode* e = stack.back();
+    stack.pop_back();
+    if (!visited.insert(e).second) continue;
+    if (e->kind == NodeKind::Call && !e->pure) out.addUnknown();
+    if (isIncDec(e) && !e->operands.empty()) {
+      const std::string root = locationRoot(e->operands[0]);
+      if (root.empty()) out.addUnknown();
+      else out.addRoot(root);
+    } else if (e->kind == NodeKind::BinaryOp && e->op == OpCode::Assign &&
+               e->operands.size() == 2) {
+      const std::string root = locationRoot(e->operands[0]);
+      if (root.empty()) out.addUnknown();
+      else out.addRoot(root);
+    }
+    for (auto* op : e->operands) stack.push_back(op);
   }
-  for (auto* op : e->operands) collectWriteLocations(op, out);
 }
 
 void collectWriteLocations(StmtIR* stmt, LocationSet& out) {

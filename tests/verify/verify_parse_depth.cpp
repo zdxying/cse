@@ -81,6 +81,20 @@ int main() {
   nestedIf += "k = 0; return 0.0; }";
   expectDepth("60000 nested unbraced ifs", nestedIf);
 
+  // Left-associative binary chains are built in a loop, so they never raise the
+  // recursion counter. The built AST is still n deep, and the crash happened
+  // later -- in any recursive walk, or in the recursive unique_ptr destructor
+  // while unwinding. The post-parse check measures the tree iteratively and
+  // releases it iteratively before throwing.
+  auto flatSum = [](int n) {
+    std::string s = "double f(double x) { return x";
+    for (int i = 1; i < n; ++i) s += " + x";
+    return s + "; }";
+  };
+  expect("512-term flat sum still parses", parseOutcome(flatSum(512)).empty());
+  expectDepth("513-term flat sum", flatSum(513));
+  expectDepth("60000-term flat sum", flatSum(60000));
+
   // Controls: one counted frame per nesting level, so the cap is the advertised
   // 512. 500 parentheses parse; 520 are rejected.
   expect("500 nested parentheses still parse",

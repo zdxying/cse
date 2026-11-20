@@ -665,6 +665,27 @@ else
   sed 's/^/      /' "$WORK/deep.err" | head -3 >&2
   exit 1
 fi
+# A left-associative binary chain is built in a loop, so it never raised the
+# recursion counter. The built AST was arbitrarily deep, and both later walks
+# and the recursive unique_ptr destructor (during unwinding) overflowed. The
+# post-parse check measures the tree iteratively and releases it the same way.
+python3 - "$WORK/flat60k.cpp" <<'PYEOF'
+import sys
+n = 60000
+open(sys.argv[1], "w").write(
+    "//@cse\ndouble f(double x) {\n  return " + " + ".join(["x"] * n) + ";\n}\n")
+PYEOF
+flat_rc=0
+timeout 20 "$CSE" "$WORK/flat60k.cpp" >/dev/null 2>"$WORK/flat60k.err" || flat_rc=$?
+if [[ "$flat_rc" == "3" ]] && grep -q "CSE-PARSE-DEPTH" "$WORK/flat60k.err" &&
+   cmp -s "$WORK/flat60k.cpp" "$WORK/flat60k.cpp.cse"; then
+  echo "ok    a 60k-term flat chain is diagnosed and passed through"
+else
+  echo "FAIL  flat 60k-term chain: rc=$flat_rc (want 3, CSE-PARSE-DEPTH, passthrough)" >&2
+  sed 's/^/      /' "$WORK/flat60k.err" | head -3 >&2
+  exit 1
+fi
+
 # The limit must not reject realistic code: 100 levels still optimizes.
 # The limit must not reject realistic code. 100 levels parses and optimizes:
 # `((a*a)*a)*...` collapses to a flat product, so the assertion is "the region
