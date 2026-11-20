@@ -289,11 +289,14 @@ void collectWriteLocations(StmtIR* stmt, LocationSet& out) {
       auto* f = static_cast<ForLoopIR*>(stmt);
       collectWriteLocations(f->init.get(), out);
       collectWriteLocations(f->body.get(), out);
-      // A `for` update the builder normalized out of the expression tree
-      // (`i = i + 1`) is not visible as an expression at all.
-      if (f->updateOp != OpCode::None && f->update &&
-          f->update->kind == NodeKind::Variable)
-        out.addRoot(f->update->name);
+      // A `for` update the builder normalized out of the expression tree is
+      // not a normal expression slot: `i++` becomes `updateOp` plus the lvalue
+      // operand, and `i += k` adds `updateRhs`. Record the *location* of that
+      // lvalue, not just a bare variable name -- `a[i]++` / `s.f++` used to
+      // contribute no write at all, so a pass that shares a load across the
+      // loop reused the pre-loop value.
+      if (f->updateOp != OpCode::None && f->update)
+        out.add(locationOf(f->update));
       break;
     }
     case StmtIRKind::IfElse: {

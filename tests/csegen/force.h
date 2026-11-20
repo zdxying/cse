@@ -22,3 +22,18 @@ struct ScalarForcePopImpl {
     }
   }
 };
+
+// CounterProp regression shape: the condition reads an index from a counter
+// that the `for` init assigns and the update increments. Rewriting cond/update
+// from the pre-loop map folded the initializer value (0) into every iteration,
+// emitting `Fi[0]`; see verify_counter_prop case 13.
+// @cse
+template <typename T, typename LatSet>
+struct ForceLoopInitImpl {
+  __any__ static inline void compute(std::array<T, LatSet::q> &Fi, int k) {
+    int j = 0;
+    for (j = 2; k < Fi[j]; ++j) {
+      Fi[j] = T{0};
+    }
+  }
+};

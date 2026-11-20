@@ -13,6 +13,12 @@
 // *entry* (minus the names the scope may write) and never lets a nested write
 // escape back out.
 //
+// The same entry-state rule applies to a loop's condition and update: they run
+// once per iteration, after the init on the first pass and after the body on
+// every later one. Rewriting them from the enclosing map folded the pre-loop
+// counter into every iteration (`int j = 0; for (j = 2; k < t[j]; ++j)` emitted
+// `t[0]`), so `rewriteStmt` seeds them from `entrySeedFor` too.
+//
 // `bin/cse` cannot isolate this: CounterProp is only injected as the
 // post-algebra pass by the FreeLB emitter, not by `createDefault`, so this
 // verifier drives `CounterPropPass` directly (vectorLocalName = nullptr).
@@ -308,6 +314,37 @@ int main() {
     const std::string out = runCounterProp(src, "case 12").out;
     expect("folded const-if keeps the taken call",
            has(out, "g(a)") && !has(out, "if"), out);
+  }
+
+  // 13. A loop-init assignment rewrites a counter that the condition then uses.
+  //     `rewriteStmt` used to rewrite cond/update from the enclosing map without
+  //     applying the init, so the pre-loop value (j=0) was folded into every
+  //     iteration: `for (j = 2; k < t[j]; ++j)` emitted `t[0]`. The condition
+  //     and update must be seeded from the loop's entry state instead.
+  {
+    const std::string src =
+        "double f(double* t, int k) {"
+        " int j = 0;"
+        " for (j = 2; k < t[j]; ++j) { t[j] = 0.0; }"
+        " return 0;"
+        "}";
+    const std::string out = runCounterProp(src, "case 13").out;
+    expect("init-assigned counter stays symbolic in the condition",
+           has(out, "t[j]") && !has(out, "t[0]"), out);
+  }
+
+  // 14. The mirror: a counter the loop does not write is still constant in the
+  //     condition. The entry seed must not become "erase everything".
+  {
+    const std::string src =
+        "double f(double* t, int k) {"
+        " int i = 2; int j = 0;"
+        " for (j = 0; k < t[i]; ++j) { t[j] = 0.0; }"
+        " return 0;"
+        "}";
+    const std::string out = runCounterProp(src, "case 14").out;
+    expect("loop-invariant condition counter still folds",
+           has(out, "t[2]") && !has(out, "t[i]"), out);
   }
 
   std::printf(failures == 0 ? "\nALL COUNTER-PROP CHECKS PASSED\n"

@@ -45,6 +45,7 @@
 | `loop_control` | 花括号块内的 `break;`/`continue;` 不得被当死代码删除 | 孪生差分 + 形状检查 | default / `-s` |
 | `ref_param_store` | DCE 删掉对引用的 store（写调用者对象） | `verify_ref_param_store` (+`_safe`) | default / `-s` |
 | `loop_unroll_inline` | 循环体局部的初值被内联到它读的变量之后 | `verify_loop_unroll_inline` (+`_safe`) | default / `-s` |
+| `for_update_writes` | `for` 更新槽的 postfix 非变量写（`a[i]++`、`s.f++`）不进写集：CSE 跨循环复用 load（default），ValueProp 跨写内联初值（全档） | `verify_for_update_writes` (+`_safe`) + 孪生差分 | default / `-s` |
 | `loop_unroll_chain` | 循环展开的内联须到不动点：未收敛会留下对已删声明的引用而编译失败 | `verify_loop_unroll_chain` (+`_safe`) | default / `-s` |
 | `loop_escape` | 循环变量在循环外被读时不得展开（对照：受控计数器、同名形参、兄弟循环仍展开） | 孪生差分（`twin_run`）+ 形状检查 | `-s` |
 | `dce_nested` | DCE 必须递归进入 `if`/`for` 嵌套块 | 孪生差分（`twin_run`） | `-s` |
@@ -96,9 +97,11 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 - **库级**：`verify_config`（`CSEConfig` 契约，CLI 够不到的开关）、`verify_builder_guards`
   （空语句槽位的 builder 守卫，parser 保证不可达）、`verify_counter_prop`（`CounterPropPass`
   的嵌套作用域 copy-in 种子、幂等与效果保持：CLI 不注入该 Pass，故直接驱动它；判别循环自写计数器
-  不再被误折，并检查每个场景二次运行不变、效果多重集与顺序不变）、
+  不再被误折，cond/update 从循环入口种子改写（`for (j = 2; ... t[j])` 不得折成 `t[0]`），并检查
+  每个场景二次运行不变、效果多重集与顺序不变）、
   `verify_write_set`（写集**类级**判据：按形状表断言闭包后的写集根集合，覆盖 for-init 引用、
-  decl-init、元素 store 下标、引用链、不纯调用通配；形状表是人工枚举的，新增形状需加一行）、
+  decl-init、元素 store 下标、引用链、for-update 的 postfix/prefix 元素/成员写、不纯调用通配；
+  形状表是人工枚举的，新增形状需加一行）、
   `verify_purity`（纯度问题的浅/深区分：`isReferentiallyTransparent` 与节点 `pure` 标志）、
   `verify_call_purity`（调用分类边界：qualified builtin 才查白名单，bare/member 不查；
   `CSEConfig::isPureFunction` 注册表；纯调用驻留、非纯不驻留；`hasObservableEffect == !pure`。

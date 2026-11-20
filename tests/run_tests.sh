@@ -199,7 +199,7 @@ cost_stage "default" "" default \
   ref_param_store=9 loop_unroll_inline=39 struct_region=2 region_toplevel=3 semantics_fixes=73 \
   chained_accum=3 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=14 cleanup_chain_effects=8 loop_unroll_chain=42 purity_names=2 \
-  zero_product_kind=5 licm=1105 loop_counter_kind=38
+  zero_product_kind=5 licm=1105 loop_counter_kind=38 for_update_writes=4
 # `pp_directives` is deliberately absent from this table: every one of its
 # regions is passed through unchanged, so it has no post-pass FLOP count to pin
 # (it reports 0 -> 0). Its oracle is `verify_pp_directives` plus the shape
@@ -217,7 +217,7 @@ cost_stage "-s" "-s" s \
   ref_param_store=9 loop_unroll_inline=40 struct_region=2 region_toplevel=3 semantics_fixes=72 \
   chained_accum=5 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=16 cleanup_chain_effects=8 loop_unroll_chain=22 speculation=8 loop_escape=15 dce_nested=5 \
-  zero_product_kind=12 licm=1007 loop_counter_kind=39
+  zero_product_kind=12 licm=1007 loop_counter_kind=39 for_update_writes=4
 
 # The `a*x +/- a` rewrites do not change the FLOP count, so the pinned totals
 # above cannot detect their loss; check the generated shape directly.
@@ -906,6 +906,13 @@ run_verifier_for verify_zero_product_kind.cpp "ALL ZERO-PRODUCT-KIND CHECKS PASS
 run_verifier_for verify_zero_product_kind.cpp "ALL ZERO-PRODUCT-KIND CHECKS PASSED" s
 run_verifier_for verify_value_prop_chain.cpp "ALL VALUE-PROP-CHAIN CHECKS PASSED" default
 run_verifier_for verify_value_prop_chain.cpp "ALL VALUE-PROP-CHAIN CHECKS PASSED" s
+# A postfix update on an element/member (`a[i]++`, `s.f++`) is normalized into
+# `updateOp` + the lvalue operand, so the write used to be invisible to the
+# write set. CSE hoisted a load across the loop (default profile) and ValueProp
+# inlined an initializer (every profile). Both twins run in both profiles: the
+# default profile is what the FreeLB CLI uses, and -s must be correct too.
+run_verifier_for verify_for_update_writes.cpp "ALL FOR-UPDATE-WRITE CHECKS PASSED" default
+run_verifier_for verify_for_update_writes.cpp "ALL FOR-UPDATE-WRITE CHECKS PASSED" s
 # CleanupPass regressions: a local read only as a store index used to have its
 # declaration deleted. The plain cases fail to compile; the shadow case compiles
 # and writes the wrong slot, so only the values catch it.
@@ -1682,6 +1689,19 @@ else
   exit 1
 fi
 
+# The same class in the `for` update slot: `a[i]++` / `s.f++` are normalized
+# into `updateOp` + the lvalue operand, so the write is not a DAG Inc node.
+# Under -s only the ValueProp twin fires (the load is not shareable without
+# noAlias); the default-profile CSE shape is covered by
+# verify_for_update_writes above.
+if out="$(twin_run "$FIXTURES/for_update_writes.cpp" 2)"; then
+  echo "ok    for_update_writes twin diff ($(echo "$out" | tail -1))"
+else
+  echo "FAIL  for_update_writes twin diff (a for-update write was missed)" >&2
+  echo "$out" >&2
+  exit 1
+fi
+
 # The reference read / rebind defect class: a referent inlined into its own
 # binding (ill-formed), and an expression read *through* a reference reused
 # across a write to the referent (wrong value). The first fails to compile, so
@@ -2020,6 +2040,19 @@ for base in equilibrium force moment; do
     exit 1
   fi
 done
+
+# CounterProp used to rewrite a loop's condition/update from the enclosing
+# counter map, so `int j = 0; for (j = 2; ... Fi[j] ...)` emitted `Fi[0]`: the
+# pre-loop value was folded into every iteration. The generated header must
+# keep the condition symbolic; `k` is unique to this shape, so `k < Fi[0]` can
+# only come from the stale seed.
+if grep -q "k < Fi\[j\]" "$WORK/force.ur.h" && \
+   ! grep -q "k < Fi\[0\]" "$WORK/force.ur.h"; then
+  echo "ok    csegen keeps a loop-init counter symbolic"
+else
+  echo "FAIL  csegen folded a loop-init counter into the condition" >&2
+  exit 1
+fi
 
 # Self-assignment regression guard: CleanupPass removes `x = x` / `a[i] = a[i]`
 # (including the vector-lowering artifacts, `u_value[i] = u_value[i];`), which is

@@ -59,6 +59,9 @@ DAGNode* rewriteIndexes(DAGNode* n, const Ctx& ctx) {
   return rebuildWithOperands(ctx.mod, n, ops);
 }
 
+ConstMap entrySeedFor(StmtIR* scopeStmt, const ConstMap& known,
+                      const AliasInfo& aliases);
+
 // Rewrite the expression slots owned by `stmt` itself. Nested scopes (a Block,
 // a loop body, an `if` branch) are deliberately NOT descended into here: they
 // are separate scopes whose counters must be tracked from their own entry
@@ -74,9 +77,19 @@ void rewriteStmt(StmtIR* stmt, const Ctx& ctx) {
     case StmtIRKind::ForLoop: {
       auto* f = static_cast<ForLoopIR*>(stmt);
       rewriteStmt(f->init.get(), ctx);
-      if (f->cond) f->cond = rewriteIndexes(f->cond, ctx);
-      if (f->update) f->update = rewriteIndexes(f->update, ctx);
-      if (f->updateRhs) f->updateRhs = rewriteIndexes(f->updateRhs, ctx);
+      // The condition and update run once per iteration: after the init on the
+      // first pass, and after the body on every later one. A counter the loop
+      // writes anywhere (init, update or body) is therefore not constant
+      // across iterations, so they must be rewritten from the entry seed, not
+      // from the enclosing map. Using `ctx.known` folded the pre-loop value in
+      // every iteration: `int j = 0; for (j = 2; k < t[j]; ++j)` emitted
+      // `t[0]`. The init's own write is deliberately not applied -- the update
+      // or body may write the same name again.
+      ConstMap seed = entrySeedFor(f, ctx.known, ctx.aliases);
+      Ctx loopCtx{ctx.mod, seed, ctx.names, ctx.vecLocal, ctx.aliases};
+      if (f->cond) f->cond = rewriteIndexes(f->cond, loopCtx);
+      if (f->update) f->update = rewriteIndexes(f->update, loopCtx);
+      if (f->updateRhs) f->updateRhs = rewriteIndexes(f->updateRhs, loopCtx);
       break;
     }
     case StmtIRKind::IfElse: {

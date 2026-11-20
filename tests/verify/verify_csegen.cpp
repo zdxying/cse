@@ -11,9 +11,9 @@
 //   - a marked region holding a namespace (or any unmodeled top-level
 //     construct) was dropped and the empty header still written;
 //   - a run that emitted nothing was written as if it had succeeded;
-//   - the reported specialization count was `structs x lattice sets`, so
-//     force.h claimed 12 while writing 22 (its TLatSetD struct emits one
-//     specialization per spatial component).
+//   - the reported specialization count was `structs x lattice sets`, which
+//     undercounts force.h (its TLatSetD struct emits one specialization per
+//     spatial component).
 //
 // Usage: v_csegen <tests/csegen/force.h> <scratch-dir>
 // Build (one command, wrapped here for the 90-column limit):
@@ -129,10 +129,10 @@ int main(int argc, char** argv) {
   // directory of their own rather than the harness's shared work dir.
   ::mkdir(dir.c_str(), 0777);
 
-  // 1. The valid force shape: 2 structs, 6 lattice sets, and 22 specializations
-  //    (ForcePopImpl: 1 per set; ScalarForcePopImpl: d per set). The count is
-  //    taken from the output text, not from the summary, so a summary that
-  //    drifts from the file fails here.
+  // 1. The valid force shape: 3 structs, 6 lattice sets, and 28 specializations
+  //    (ForcePopImpl and ForceLoopInitImpl: 1 per set; ScalarForcePopImpl: d per
+  //    set). The count is taken from the output text, not from the summary, so
+  //    a summary that drifts from the file fails here.
   {
     const std::string output = dir + "/csegen_force.ur.h";
     std::remove(output.c_str());
@@ -144,14 +144,14 @@ int main(int argc, char** argv) {
                          std::to_string(cov.specializations) +
                          " structs=" + std::to_string(cov.structs) +
                          " text=" + std::to_string(written);
-    expect("force.h emits 22 specializations", r.ok && written == 22, detail);
+    expect("force.h emits 28 specializations", r.ok && written == 28, detail);
     expect("coverage matches the emitted text",
-           cov.specializations == written && cov.structs == 2 &&
-               cov.skippedStructs == 0 && cov.regions == 2,
+           cov.specializations == written && cov.structs == 3 &&
+               cov.skippedStructs == 0 && cov.regions == 3,
            detail);
     expect("coverage is reported in the summary",
-           contains(r.err, "22 specializations") &&
-               contains(r.err, "2 structs") && contains(r.out, "22 specializations"),
+           contains(r.err, "28 specializations") &&
+               contains(r.err, "3 structs") && contains(r.out, "28 specializations"),
            r.err + r.out);
     expect("per-component specializations are present",
            contains(text, "ScalarForcePopImpl<T, D3Q19<T>, 2>{") &&
@@ -162,7 +162,8 @@ int main(int argc, char** argv) {
   }
 
   // 2. A lattice subset must count only what it emits: D2Q9 + D3Q19 give
-  //    ForcePopImpl x2 + ScalarForcePopImpl (2 + 3 components) = 7.
+  //    ForcePopImpl x2 + ScalarForcePopImpl (2 + 3 components) + one per
+  //    ForceLoopInitImpl = 9.
   {
     const std::string output = dir + "/csegen_force_subset.ur.h";
     std::remove(output.c_str());
@@ -172,7 +173,7 @@ int main(int argc, char** argv) {
     Run r = runGenerator(fixture, output, opts, &cov);
     const int written = countSpecializations(readFile(output));
     expect("a lattice subset counts its own specializations",
-           r.ok && written == 7 && cov.specializations == 7,
+           r.ok && written == 9 && cov.specializations == 9,
            "written=" + std::to_string(written) +
                " coverage=" + std::to_string(cov.specializations));
     std::remove(output.c_str());

@@ -148,6 +148,31 @@ int main() {
        " for (int k = 0; k < n; ++k) { s += a; } return s; }",
        {"k", "s"}, {}, false},
 
+      // A postfix update on a non-variable lvalue is normalized into
+      // `updateOp` + the lvalue operand, so the Inc side effect never reaches
+      // the expression walk. The write must still name the element's root;
+      // recording only a bare `Variable` let CSE/ValueProp reuse a load across
+      // the loop.
+      {"postfix element for-update writes the root",
+       "double f(double* a, int n){ for (int i = 0; i < n; a[i]++) { ++i; }"
+       " return a[0]; }",
+       {"a"}, {}, false},
+
+      // The same split for a member lvalue (`s.f++`).
+      {"postfix member for-update writes the root",
+       "struct S { double f; };"
+       "double f(S s, int n){ for (int i = 0; i < n; s.f++) { ++i; }"
+       " return s.f; }",
+       {"s"}, {}, false},
+
+      // The prefix form stays an Inc node, which the expression walk already
+      // sees. Pinned next to the postfix rows so the two spellings cannot
+      // diverge.
+      {"prefix element for-update writes the root",
+       "double f(double* a, int n){ for (int i = 0; i < n; ++a[i]) { ++i; }"
+       " return a[0]; }",
+       {"a"}, {}, false},
+
       // An unknown (hence impure) call may write anything: the set must carry
       // the wildcard, and `anything()` must short-circuit the roots.
       {"impure call contributes the wildcard",

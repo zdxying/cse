@@ -208,14 +208,13 @@ void IRBuilder::prescanExpr(const Expr& expr) {
     }
     case ExprKind::UnaryOp:
     case ExprKind::PostfixOp:
-      if ((expr.name == "++" || expr.name == "--") && expr.operand &&
-          expr.operand->kind == ExprKind::Variable) {
-        _written.insert(expr.operand->name);
-      }
-      if (expr.kind == ExprKind::UnaryOp && expr.op == '+' && !expr.name.empty()) {
-        // ++var encoded as UnaryOp with name "++"
-        if (expr.operand && expr.operand->kind == ExprKind::Variable)
-          _written.insert(expr.operand->name);
+      // `++`/`--` writes the *root* of its operand, whether that is a bare
+      // variable or an element/member (`a[i]++`, `s.f++`). Recording only a
+      // Variable left the root "read-only", so loads through it stayed
+      // shareable across the update.
+      if (expr.name == "++" || expr.name == "--") {
+        const std::string root = expr.operand ? rootName(*expr.operand) : "";
+        if (!root.empty()) _written.insert(root);
       }
       if (expr.operand) prescanExpr(*expr.operand);
       break;
