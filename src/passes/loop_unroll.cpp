@@ -2,6 +2,7 @@
 
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -821,6 +822,44 @@ bool matchCountedLoop(ForLoopIR* f, int maxUnroll, std::string& var,
   return true;
 }
 
+// Aggregate cap on statements produced by unrolling one region. `maxUnroll`
+// bounds a single loop; nested loops multiply the product (up to 64^depth) and
+// siblings each get a fresh per-loop allowance. `unrollStmt` unrolls the body
+// before the outer loop is matched, so the product has to be charged here.
+// Past the cap the loop is left rolled -- a legal no-op, not an error.
+constexpr std::size_t kMaxUnrolledStatements = 65536;
+
+struct UnrollBudget {
+  std::size_t remaining = kMaxUnrolledStatements;
+};
+
+std::size_t countStmts(const StmtIR* stmt) {
+  if (!stmt) return 0;
+  switch (stmt->kind) {
+    case StmtIRKind::Block: {
+      std::size_t n = 1;
+      for (const auto& s : static_cast<const BlockIR*>(stmt)->stmts)
+        n += countStmts(s.get());
+      return n;
+    }
+    case StmtIRKind::ForLoop: {
+      const auto* f = static_cast<const ForLoopIR*>(stmt);
+      return 1 + countStmts(f->init.get()) + countStmts(f->body.get());
+    }
+    case StmtIRKind::IfElse: {
+      const auto* ie = static_cast<const IfElseIR*>(stmt);
+      return 1 + countStmts(ie->thenBranch.get()) +
+             countStmts(ie->elseBranch.get());
+    }
+    case StmtIRKind::ExprStmt:
+    case StmtIRKind::Assign:
+    case StmtIRKind::VarDecl:
+    case StmtIRKind::Return:
+      return 1;
+  }
+  return 1;
+}
+
 // `modUses` is the read-count of the *whole function*, captured once before the
 // walk. It is what "is this name read outside the loop?" is measured against:
 // `countReadNames` on the loop statement alone cannot see the code that follows
@@ -829,14 +868,15 @@ bool matchCountedLoop(ForLoopIR* f, int maxUnroll, std::string& var,
 std::unique_ptr<StmtIR> unrollStmt(
     IRModule& mod, std::unique_ptr<StmtIR> stmt, int maxUnroll,
     const std::unordered_map<std::string, int>& modUses,
-    bool crossAliasable) {
+    bool crossAliasable, UnrollBudget& budget) {
   if (!stmt) return stmt;
 
   if (stmt->kind == StmtIRKind::Block) {
     auto* b = static_cast<BlockIR*>(stmt.get());
     std::vector<std::unique_ptr<StmtIR>> flat;
     for (auto& s : b->stmts) {
-      auto u = unrollStmt(mod, std::move(s), maxUnroll, modUses, crossAliasable);
+      auto u = unrollStmt(mod, std::move(s), maxUnroll, modUses,
+                          crossAliasable, budget);
       if (u && u->kind == StmtIRKind::Block) {
         // Splice unrolled loop bodies into the parent so cross-statement CSE
         // sees each iteration as a top-level statement.
@@ -852,8 +892,10 @@ std::unique_ptr<StmtIR> unrollStmt(
 
   if (stmt->kind == StmtIRKind::ForLoop) {
     auto* f = static_cast<ForLoopIR*>(stmt.get());
-    f->init = unrollStmt(mod, std::move(f->init), maxUnroll, modUses, crossAliasable);
-    f->body = unrollStmt(mod, std::move(f->body), maxUnroll, modUses, crossAliasable);
+    f->init = unrollStmt(mod, std::move(f->init), maxUnroll, modUses,
+                         crossAliasable, budget);
+    f->body = unrollStmt(mod, std::move(f->body), maxUnroll, modUses,
+                         crossAliasable, budget);
 
     // Rebuild the alias info *here*, on the already-inner-unrolled body: the
     // inner unroll introduced fresh names (`r__u0 = x__u0`), and an AliasInfo
@@ -933,6 +975,19 @@ std::unique_ptr<StmtIR> unrollStmt(
       }
     }
 
+    // Charge the projected expansion before cloning. The body is already
+    // inner-unrolled, so the product accounts for nested loops; saturate
+    // instead of multiplying past the budget. If it does not fit, leave this
+    // loop rolled (and keep the budget for the remaining loops).
+    const std::size_t bodyStmts = countStmts(f->body.get());
+    const std::size_t iterations = static_cast<std::size_t>(count - start);
+    const std::size_t projected =
+        bodyStmts != 0 && iterations > budget.remaining / bodyStmts
+            ? budget.remaining + 1
+            : bodyStmts * iterations;
+    if (projected > budget.remaining) return stmt;
+    budget.remaining -= projected;
+
     auto block = std::make_unique<BlockIR>();
     const std::string counterType =
         counterTypeName(static_cast<VarDeclIR*>(f->init.get())->type);
@@ -961,7 +1016,7 @@ std::unique_ptr<StmtIR> unrollStmt(
     // (e.g. a triangular inner loop whose start depended on the outer var).
     // Recompute use counts: locals were renamed above, so the outer map is stale.
     return unrollStmt(mod, std::move(block), maxUnroll, modUses,
-                      crossAliasable);
+                      crossAliasable, budget);
   }
 
   return stmt;
@@ -972,9 +1027,9 @@ std::unique_ptr<StmtIR> unrollStmt(
 void LoopUnrollPass::run(IRModule& module) {
   if (!module.body) return;
   const auto modUses = countReadNames(module.body.get());
-  module.body =
-      unrollStmt(module, std::move(module.body), _maxUnroll, modUses,
-                 _crossAliasable);
+  UnrollBudget budget;
+  module.body = unrollStmt(module, std::move(module.body), _maxUnroll, modUses,
+                           _crossAliasable, budget);
 }
 
 }  // namespace cse

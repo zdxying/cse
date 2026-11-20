@@ -167,6 +167,8 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 ## run_tests.sh 阶段
 
 1. `cost regression` default / `-r` / `-s`：三档 FLOP 钉（`pp_directives` 无钉，见上）。
+1b. 扩展预算：共享加法 DAG（`w_k = w_{k-1}+w_{k-1}` 内联成 2^k 项）与 4 层嵌套计数循环
+   必须在预算内完成、输出有界；小嵌套（4×4）仍须完全展开。输入在临时目录生成，不进全局扫描。
 2. 形状检查（grep 生成文本）：`-r` 因子分解与混合类型拒绝、`-s -r` 重组许可、`x*2→x+x`、
    精确恒等式档、死 store、常量发射、store 下标、store-aware、引用 store、循环内联改名、
    CleanupPass 链及 `-s` 保守性、嵌套清理、链式效果保序、`break`/`continue` 保留、

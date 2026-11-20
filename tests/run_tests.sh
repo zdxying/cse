@@ -243,6 +243,90 @@ else
   exit 1
 fi
 
+# ---------------------------------------------------------------------------
+# 1b. expansion budgets. Both shapes are small sources that used to amplify the
+#     IR: a shared additive DAG (Reassociate materialized 2^k nodes and a chain
+#     of that depth) and nested counted loops (the per-loop cap composes to
+#     64^depth statements). The passes now decline past their cap; a small nest
+#     must still unroll, so the budget cannot silently disable the pass.
+# ---------------------------------------------------------------------------
+echo "=== expansion budgets ==="
+{
+  echo '//@cse'
+  echo 'double f(double a) {'
+  echo '  double s = 0.0;'
+  echo '  for (int i = 0; i < 2; ++i) {'
+  echo '    double w0 = a + a;'
+  for j in $(seq 1 12); do
+    prev=$((j - 1))
+    echo "    double w$j = w$prev + w$prev;"
+  done
+  echo '    s += w12;'
+  echo '  }'
+  echo '  return s;'
+  echo '}'
+} > "$WORK/shared_add.cpp"
+if timeout 10 "$CSE" "$WORK/shared_add.cpp" >/dev/null 2>&1; then
+  bytes=$(stat -c%s "$WORK/shared_add.cpp.cse" 2>/dev/null || echo 0)
+  if [[ "$bytes" -gt 0 && "$bytes" -lt 1048576 ]]; then
+    echo "ok    shared additive DAG stays bounded ($bytes bytes)"
+  else
+    echo "FAIL  shared additive DAG output is $bytes bytes (expected < 1 MB)" >&2
+    exit 1
+  fi
+else
+  echo "FAIL  shared additive DAG did not finish within 10 s" >&2
+  exit 1
+fi
+
+cat > "$WORK/nested_unroll.cpp" <<'EOF'
+//@cse
+double f(double a) {
+  double s = 0.0;
+  for (int i = 0; i < 32; ++i)
+    for (int j = 0; j < 32; ++j)
+      for (int k = 0; k < 32; ++k)
+        for (int l = 0; l < 32; ++l)
+          s += a;
+  return s;
+}
+EOF
+if timeout 20 "$CSE" "$WORK/nested_unroll.cpp" >/dev/null 2>&1; then
+  bytes=$(stat -c%s "$WORK/nested_unroll.cpp.cse" 2>/dev/null || echo 0)
+  if [[ "$bytes" -gt 0 && "$bytes" -lt 4194304 ]]; then
+    echo "ok    nested unroll stays bounded ($bytes bytes)"
+  else
+    echo "FAIL  nested unroll output is $bytes bytes (expected < 4 MB)" >&2
+    exit 1
+  fi
+  if grep -q "for (" "$WORK/nested_unroll.cpp.cse"; then
+    echo "ok    the aggregate budget leaves the outer loop rolled"
+  else
+    echo "FAIL  nested unroll expanded every level (the budget did not stop it)" >&2
+    exit 1
+  fi
+else
+  echo "FAIL  nested unroll did not finish within 20 s" >&2
+  exit 1
+fi
+
+cat > "$WORK/small_nest.cpp" <<'EOF'
+//@cse
+double f(double a) {
+  double s = 0.0;
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j)
+      s += a;
+  return s;
+}
+EOF
+"$CSE" "$WORK/small_nest.cpp" >/dev/null 2>&1
+if grep -q "for (" "$WORK/small_nest.cpp.cse"; then
+  echo "FAIL  a small nest is no longer unrolled (the budget is too tight)" >&2
+  exit 1
+fi
+echo "ok    a small nest still unrolls"
+
 # The `a*x +/- a` rewrites do not change the FLOP count, so the pinned totals
 # above cannot detect their loss; check the generated shape directly.
 echo "=== recombination shape checks (-r) ==="
