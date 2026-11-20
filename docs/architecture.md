@@ -448,7 +448,10 @@ BinaryOp 的两个操作数都是 Constant 时在编译期计算结果（`foldCo
 - `a - 0 → a`（两个符号零都精确），`a / 1 → a`
 - `--a → a`（双重否定消除；不碰 `--x` 前缀自减）
 - `a + (-b) → a - b`，`a - (-b) → a + b`
-- `x * 2 → x + x`（操作数须深纯 `isReferentiallyTransparent`，否则会重复求值）
+- `x * 2 → x + x`（操作数须是叶子（变量/常量）且深纯 `isReferentiallyTransparent`；
+  非叶操作数保持乘法——重写会复制整个子树，下一次 `* 2` 又会复制刚生成的 Add，
+  `x*2*2*...` 因此只有 O(n) 个节点却有 2^n 个展开项，递归走查与 codegen 会爆栈或
+  输出爆炸）
 - `(-a) * (-a) → a * a`
 - `a * (-b) → -(a * b)` 等符号规范化。唯一例外：`0 * inf` / `inf * 0` 产生的
   NaN 符号位与源码不同；NaN 的符号/payload 不是 IEEE-754 的可观察值，`isnan` 与

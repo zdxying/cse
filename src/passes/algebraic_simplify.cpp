@@ -196,6 +196,14 @@ class AlgebraicSimplifyVisitor {
   // `pure` flag: `pure` is not propagated to the parent, so `2 * (f() + 1.0)` is
   // a Mul whose operand is a BinaryOp with `pure == true` even though the call
   // inside it is impure. A shallow check duplicated the call.
+  //
+  // The operand must also be a leaf. Duplicating a compound expression is only
+  // code-size-neutral once: the next `* 2` sees the Add this rule just built and
+  // would double it again, so `x * 2 * 2 * ...` stays O(n) distinct nodes but
+  // has an expanded tree of 2^n terms. The recursive walks and codegen print
+  // each occurrence, so a 114-byte source crashed the default profile and a
+  // 76-byte one emitted over a megabyte under -s. A non-leaf operand keeps the
+  // multiplication; the exact-value identity is not worth exponential output.
   DAGNode* strengthReduce(DAGNode* node) {
     if (node->op != OpCode::Mul) return node;
     DAGNode* lhs = node->operands[0];
@@ -203,10 +211,10 @@ class AlgebraicSimplifyVisitor {
     // x * 2 → x + x. The constant must be dropped, so it may only be an
     // integer 2: `i * 2.0` is a double multiply and `i + i` is not.
     if (isConst(rhs, 2) && droppingKeepsKind(rhs, lhs) &&
-        isReferentiallyTransparent(lhs))
+        isReferentiallyTransparent(lhs) && isLeafValue(lhs))
       return module.createBinaryOp(OpCode::Add, lhs, lhs);
     if (isConst(lhs, 2) && droppingKeepsKind(lhs, rhs) &&
-        isReferentiallyTransparent(rhs))
+        isReferentiallyTransparent(rhs) && isLeafValue(rhs))
       return module.createBinaryOp(OpCode::Add, rhs, rhs);
     return node;
   }

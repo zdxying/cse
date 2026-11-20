@@ -40,7 +40,9 @@ double double_call_compound(double x) {
     return 2.0 * (count_call(x) + 1.0);
 }
 //@cse
-// Control: a pure compound operand may still be doubled.
+// The rewrite is leaf-only, so a compound operand is no longer doubled: the
+// next `* 2` would see the Add it just built and double it again (see
+// deep_double_chain.cpp). The value is unchanged; the multiplication stays.
 double double_pure_compound(double x) {
     return 2.0 * (x + 1.0);
 }

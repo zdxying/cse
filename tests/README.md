@@ -27,7 +27,8 @@
 | `parens` | codegen 丢括号（右子节点在等优先级未加括号） | `verify_parens` (+`_safe`) | default / `-s` |
 | `mixed_ops` | 节点身份漏 `name`/`postfix`（cast、`++`/`--`） | `verify_mixed_ops` (+`_safe`) | default / `-s` |
 | `write_visibility` | 写集合不看声明初始化式（`double z = ++y;`） | `verify_write_visibility` (+`_safe`) | default / `-s` |
-| `effect_duplication` | `x*2→x+x` 复制有副作用的操作数（含复合操作数） | `verify_effect_duplication` (+`_safe`) | default / `-s` |
+| `effect_duplication` | `x*2→x+x` 复制有副作用的操作数；重写只对叶操作数生效，复合操作数保持乘法 | `verify_effect_duplication` (+`_safe`) | default / `-s` |
+| `deep_double_chain` | `x*2*2*...` 级联：每个 `*2` 复制上一层的 Add，n 个因子产生 2^n 展开项（default 爆栈、`-s` 输出 MB 级） | 成本钉 + 输出字节上限（default/`-s`/`--generic`） | default / `-s` |
 | `member_purity` | 与内建数学函数同名的用户成员方法不得判纯（两次调用须各生效） | `verify_member_purity` | default / `-s` |
 | `frontend_forms` | 后缀 `i++`、一元 `+`、科学计数法字面量解析 | `verify_frontend_forms` (+`_safe`) | default / `-s` |
 | `comment_braces` | 注释/字面量里的 `{}` 使区域边界错位 | `verify_comment_braces` (+`_safe`) | default / `-s` |

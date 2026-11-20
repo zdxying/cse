@@ -194,7 +194,7 @@ cost_stage() {
 cost_stage "default" "" default \
   basic_cse=10 features=51 namespace_case=4 equilibrium_d3q19=84 \
   safety_cases=21 parens=21 mixed_ops=8 write_visibility=12 \
-  effect_duplication=13 frontend_forms=16 comment_braces=4 dead_store_effects=3 constant_edges=6 void_param=4 incdec_safety=12 loop_bound=2 \
+  effect_duplication=12 frontend_forms=16 comment_braces=4 dead_store_effects=3 constant_edges=6 void_param=4 incdec_safety=12 loop_bound=2 deep_double_chain=2 \
   loop_unroll_semantics=12 value_prop_chain=6 cleanup_store_index=5 cost_nested=355 cost_descending=35 \
   ref_param_store=9 loop_unroll_inline=39 struct_region=2 region_toplevel=3 semantics_fixes=73 \
   chained_accum=3 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
@@ -211,13 +211,37 @@ cost_stage "-r" "-r" r \
 # conservative profile needs its own stage.
 cost_stage "-s" "-s" s \
   parens=21 store_aware=21 float_identities=8 exact_identities=6 mixed_ops=8 \
-  write_visibility=12 effect_duplication=13 frontend_forms=16 comment_braces=4 \
+  write_visibility=12 effect_duplication=12 frontend_forms=16 comment_braces=4 \
+  deep_double_chain=18 \
   dead_store_effects=3 constant_edges=6 void_param=4 incdec_safety=12 loop_bound=2 ref_alias=1 \
   loop_unroll_semantics=12 value_prop_chain=6 cleanup_store_index=5 \
   ref_param_store=9 loop_unroll_inline=40 struct_region=2 region_toplevel=3 semantics_fixes=72 \
   chained_accum=5 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=16 cleanup_chain_effects=8 loop_unroll_chain=22 speculation=8 loop_escape=15 dce_nested=5 \
   zero_product_kind=12 licm=1007 loop_counter_kind=39 for_update_writes=4 noalias_scope=5
+
+# A chain of `* 2` used to crash the default profile and emit megabytes under
+# `-s`: the leaf-only gate in strengthReduce is the fix. The cost pin above
+# cannot see output size, so assert it directly in all three profiles.
+echo "=== deep *2 chain stays linear ==="
+for prof in default s; do
+  cse_file="$WORK/$prof/deep_double_chain.cpp.cse"
+  bytes=$(stat -c%s "$cse_file" 2>/dev/null || echo 0)
+  if [[ "$bytes" -gt 0 && "$bytes" -lt 4096 ]]; then
+    echo "ok    $prof deep *2 chain output is linear ($bytes bytes)"
+  else
+    echo "FAIL  $prof deep *2 chain output is $bytes bytes (expected < 4096)" >&2
+    exit 1
+  fi
+done
+cp "$FIXTURES/deep_double_chain.cpp" "$WORK/deep_generic.cpp"
+if "$CSE" --generic "$WORK/deep_generic.cpp" >/dev/null 2>&1 && \
+   [[ "$(stat -c%s "$WORK/deep_generic.cpp.cse" 2>/dev/null || echo 0)" -lt 4096 ]]; then
+  echo "ok    --generic deep *2 chain output is linear"
+else
+  echo "FAIL  --generic deep *2 chain did not produce a small output" >&2
+  exit 1
+fi
 
 # The `a*x +/- a` rewrites do not change the FLOP count, so the pinned totals
 # above cannot detect their loss; check the generated shape directly.
