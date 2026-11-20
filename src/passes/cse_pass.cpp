@@ -185,7 +185,7 @@ static bool usesAreStable(DAGNode* node, const std::vector<size_t>& uses,
                           const std::vector<LocationSet>& writes,
                           const AliasInfo& aliases) {
   std::unordered_set<std::string> deps;
-  collectReadNames(node, deps);
+  collectStableReadNames(node, deps);
   if (deps.empty()) return true;
   for (size_t u : uses) {
     if (u <= insertPos) continue;

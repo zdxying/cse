@@ -347,7 +347,7 @@ bool declInlinable(DAGNode* init) {
 bool readsWrittenVar(DAGNode* init, const LocationSet& written,
                      const AliasInfo& aliases) {
   std::unordered_set<std::string> deps;
-  collectReadNames(init, deps);
+  collectStableReadNames(init, deps);
   if (deps.empty()) return false;
   for (const auto& d : deps)
     if (aliases.writeAffectsRead(written, d)) return true;

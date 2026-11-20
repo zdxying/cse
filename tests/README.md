@@ -46,6 +46,7 @@
 | `ref_param_store` | DCE 删掉对引用的 store（写调用者对象） | `verify_ref_param_store` (+`_safe`) | default / `-s` |
 | `loop_unroll_inline` | 循环体局部的初值被内联到它读的变量之后 | `verify_loop_unroll_inline` (+`_safe`) | default / `-s` |
 | `for_update_writes` | `for` 更新槽的 postfix 非变量写（`a[i]++`、`s.f++`）不进写集：CSE 跨循环复用 load（default），ValueProp 跨写内联初值（全档） | `verify_for_update_writes` (+`_safe`) + 孪生差分 | default / `-s` |
+| `noalias_scope` | `noAlias` 只分隔不同参数；局部指针/数组自造别名与全局写仍可达参数读（`double* q = p;`、`double* p = arr;`、`g_state = ...`） | `verify_noalias_scope` (+`_safe`) + 孪生差分 | default / `-s` |
 | `loop_unroll_chain` | 循环展开的内联须到不动点：未收敛会留下对已删声明的引用而编译失败 | `verify_loop_unroll_chain` (+`_safe`) | default / `-s` |
 | `loop_escape` | 循环变量在循环外被读时不得展开（对照：受控计数器、同名形参、兄弟循环仍展开） | 孪生差分（`twin_run`）+ 形状检查 | `-s` |
 | `dce_nested` | DCE 必须递归进入 `if`/`for` 嵌套块 | 孪生差分（`twin_run`） | `-s` |
@@ -120,6 +121,8 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   stage 工厂按 module 调用、成本条目与函数对应、unsupported 透传、解析错误带
   诊断 code、重复运行逐字节一致；指令区域与混合顶层类别必须跳过）、
   `verify_alias_classes`（区域外 typedef 的引用/指针别名：CSE/ValueProp/LICM/DCE 必须跨写失效）、
+  `verify_noalias_scope`（`noAlias` 的许可范围：只分隔不同参数；局部指针/数组自造别名、参数指针拷贝与
+  全局写都必须使参数读失效；运行 default 与 `-s` 两档）、
   `verify_alias_scan`（文件级 typedef 扫描：同名冲突两种顺序、`T`/大小写、typedef 数组、
   函数内 using、`#if 0`、模板别名都必须保守；by-value alias 仍可共享）、
   `verify_type_classification`（`numericKindOfType`/`classifyDeclaredType` 的精确 token 分类，

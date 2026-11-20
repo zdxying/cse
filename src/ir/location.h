@@ -105,9 +105,18 @@ Location locationOf(DAGNode* n);
 
 // ===== Read / write collection =====
 
-// Every variable name read by an expression / statement (deduplicated).
+// Every variable name read by an expression / statement (deduplicated). Used
+// for liveness-style questions ("is this declaration still referenced?").
 void collectReadNames(DAGNode* e, std::unordered_set<std::string>& out);
 void collectReadNames(StmtIR* stmt, std::unordered_set<std::string>& out);
+
+// The reads whose *storage* a rewrite must keep stable: every variable name a
+// call reads except its callee. A callee expression is not storage -- a write
+// to a name that spells it does not change the call, and a call through a
+// reassigned function-pointer variable is impure unless the project registered
+// the callee by name. Use this for "may I reuse this across a write?"; use
+// `collectReadNames` when counting whether a name is referenced at all.
+void collectStableReadNames(DAGNode* e, std::unordered_set<std::string>& out);
 
 // Every variable occurrence, counted. The read-counting walk (an element
 // store's index counts as a use of the root, which keeps a declaration that is
@@ -189,7 +198,9 @@ class AliasInfo {
 
   // May the storage named `name` be reached through another root? False for a
   // private local; true for a reference/pointer/array/global or a type the
-  // classification cannot resolve.
+  // classification cannot resolve. A parameter root answers true even under
+  // `CSEConfig::noAlias`: the licence separates it from *other parameters*
+  // only, not from a local pointer the function creates or from a global.
   bool isAliasableRoot(const std::string& name) const;
 
   // Record a name a pass just declared as private storage. A pass may create a
@@ -205,17 +216,27 @@ class AliasInfo {
   // VarDecl wherever it appears, including a `for`-init.
   void recordRefDecl(const VarDeclIR* decl);
 
+  // Is `name` a parameter of the function? These are the only roots the
+  // `noAlias` licence separates from one another.
+  bool isParamRoot(const std::string& name) const {
+    return _paramRoots.count(name) != 0;
+  }
+
   // reference name -> the root it names (the root may itself be a reference).
   std::unordered_map<std::string, std::string> _referentOf;
   // reference names whose referent is not a plain name: a write through one may
   // reach any name.
   std::unordered_set<std::string> _unknownReferent;
   // Every root whose declared type may alias another root (see
-  // isAliasableRoot). Only consulted when `_crossAliasable` is set; the
-  // companion set distinguishes a private root from a name the body never
-  // declares (a global).
+  // isAliasableRoot). Populated whether or not `_crossAliasable` is set: a
+  // local pointer/array root stays aliasable even under `noAlias`, because the
+  // function can create the alias itself. `_declaredRoots` distinguishes a
+  // private root from a name the body never declares (a global).
   std::unordered_set<std::string> _aliasableRoots;
   std::unordered_set<std::string> _declaredRoots;
+  // The subset of `_aliasableRoots` that arrived as function parameters.
+  std::unordered_set<std::string> _paramRoots;
+  // Whether distinct *parameters* may alias each other (`!noAlias`).
   bool _crossAliasable = false;
 };
 

@@ -192,6 +192,20 @@ void collectReadNames(DAGNode* e, std::unordered_set<std::string>& out) {
   for (auto* op : e->operands) collectReadNames(op, out);
 }
 
+void collectStableReadNames(DAGNode* e, std::unordered_set<std::string>& out) {
+  if (!e) return;
+  if (e->kind == NodeKind::Variable && !e->name.empty()) out.insert(e->name);
+  for (size_t i = 0; i < e->operands.size(); ++i) {
+    // A call's operand 0 is the callee expression, not storage the call reads:
+    // writing a name that happens to spell the callee (or any other root) does
+    // not change the call. A call through a reassigned function-pointer
+    // variable is impure unless the project registered the callee by name, so
+    // no sharing rewrite depends on this read anyway.
+    if (e->kind == NodeKind::Call && i == 0) continue;
+    collectStableReadNames(e->operands[i], out);
+  }
+}
+
 void collectReadNames(StmtIR* stmt, std::unordered_set<std::string>& out) {
   forEachExprDeep(stmt, [&](DAGNode*& e) { collectReadNames(e, out); });
 }
@@ -327,12 +341,14 @@ AliasInfo AliasInfo::build(const StmtIR* body, const FuncSignature* sig,
                            bool crossAliasable) {
   AliasInfo info;
   info._crossAliasable = crossAliasable;
-  if (crossAliasable && sig) {
+  if (sig) {
     for (const auto& p : sig->params) {
       if (p.name.empty()) continue;
       info._declaredRoots.insert(p.name);
-      if (isAliasableClass(p.aliasClass))
+      if (isAliasableClass(p.aliasClass)) {
         info._aliasableRoots.insert(p.name);
+        info._paramRoots.insert(p.name);
+      }
     }
   }
   info.scan(body);
@@ -380,7 +396,11 @@ void AliasInfo::scan(const StmtIR* stmt) {
       // `for (double& r = x; ...)` was never recorded and a write through `r`
       // did not invalidate `x`.
       recordRefDecl(decl);
-      if (_crossAliasable && !decl->name.empty()) {
+      // Recorded regardless of `noAlias`: a local pointer/array/unknown root
+      // stays aliasable, because the function itself can make the alias
+      // (`double* q = p;`, `double* q = arr;`). The licence covers parameters
+      // only.
+      if (!decl->name.empty()) {
         _declaredRoots.insert(decl->name);
         if (isAliasableClass(decl->aliasClass))
           _aliasableRoots.insert(decl->name);
@@ -435,7 +455,7 @@ void AliasInfo::notePrivateRoot(const std::string& name) {
 }
 
 bool AliasInfo::isAliasableRoot(const std::string& name) const {
-  if (!_crossAliasable || name.empty()) return false;
+  if (name.empty()) return false;
   if (_aliasableRoots.count(name)) return true;
   if (_declaredRoots.count(name)) return false;
   // A name this body neither declares nor receives as a parameter names storage
@@ -451,12 +471,11 @@ bool AliasInfo::writeAffectsRead(const LocationSet& written,
   // `s3 -> r2 -> b`. `written` is already referent-closed (writtenBy), so the
   // two sides now name storage the same way and `aliasesName` can match.
   bool anyAliasableWrite = false;
-  if (_crossAliasable) {
-    for (const auto& l : written.items())
-      if (isAliasableRoot(l.root)) {
-        anyAliasableWrite = true;
-        break;
-      }
+  bool anyNonParamAliasableWrite = false;
+  for (const auto& l : written.items()) {
+    if (!isAliasableRoot(l.root)) continue;
+    anyAliasableWrite = true;
+    if (!isParamRoot(l.root)) anyNonParamAliasableWrite = true;
   }
   std::unordered_set<std::string> seen{name};
   std::vector<std::string> work{name};
@@ -466,12 +485,19 @@ bool AliasInfo::writeAffectsRead(const LocationSet& written,
     // arbitrary storage, so any write may affect it.
     if (_unknownReferent.count(r) && !written.empty()) return true;
     if (written.aliasesName(r)) return true;
-    // Without CSEConfig::noAlias, two distinct aliasable roots may denote the
-    // same object: `f(double& r, const double& y)` with `f(x, x)` makes a write
-    // through `r` change what `y` reads, and a typedef for a reference
-    // (`RealRef`) cannot even be classified from its spelling. Treat a write to
-    // any aliasable root as a write to every aliasable root.
-    if (anyAliasableWrite && isAliasableRoot(r)) return true;
+    // Cross-root interference. Two aliasable roots may denote the same object.
+    // `noAlias` licenses separating only distinct *parameters*: a local
+    // pointer/array the function creates (`double* q = p;`) or a global whose
+    // address the caller passed can still reach a parameter. So a write to a
+    // non-parameter aliasable root affects any aliasable read, and a write to
+    // any aliasable root affects a non-parameter read. Without `noAlias`,
+    // distinct parameters interfere too (`f(x, x)` binds two parameters to one
+    // object).
+    if (isAliasableRoot(r)) {
+      if (!isParamRoot(r) && anyAliasableWrite) return true;
+      if (isParamRoot(r) && anyNonParamAliasableWrite) return true;
+      if (isParamRoot(r) && _crossAliasable && anyAliasableWrite) return true;
+    }
     auto it = _referentOf.find(r);
     if (it != _referentOf.end() && seen.insert(it->second).second)
       work.push_back(it->second);

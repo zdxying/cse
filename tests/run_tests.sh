@@ -199,7 +199,7 @@ cost_stage "default" "" default \
   ref_param_store=9 loop_unroll_inline=39 struct_region=2 region_toplevel=3 semantics_fixes=73 \
   chained_accum=3 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=14 cleanup_chain_effects=8 loop_unroll_chain=42 purity_names=2 \
-  zero_product_kind=5 licm=1105 loop_counter_kind=38 for_update_writes=4
+  zero_product_kind=5 licm=1105 loop_counter_kind=38 for_update_writes=4 noalias_scope=5
 # `pp_directives` is deliberately absent from this table: every one of its
 # regions is passed through unchanged, so it has no post-pass FLOP count to pin
 # (it reports 0 -> 0). Its oracle is `verify_pp_directives` plus the shape
@@ -217,7 +217,7 @@ cost_stage "-s" "-s" s \
   ref_param_store=9 loop_unroll_inline=40 struct_region=2 region_toplevel=3 semantics_fixes=72 \
   chained_accum=5 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=16 cleanup_chain_effects=8 loop_unroll_chain=22 speculation=8 loop_escape=15 dce_nested=5 \
-  zero_product_kind=12 licm=1007 loop_counter_kind=39 for_update_writes=4
+  zero_product_kind=12 licm=1007 loop_counter_kind=39 for_update_writes=4 noalias_scope=5
 
 # The `a*x +/- a` rewrites do not change the FLOP count, so the pinned totals
 # above cannot detect their loss; check the generated shape directly.
@@ -913,6 +913,13 @@ run_verifier_for verify_value_prop_chain.cpp "ALL VALUE-PROP-CHAIN CHECKS PASSED
 # default profile is what the FreeLB CLI uses, and -s must be correct too.
 run_verifier_for verify_for_update_writes.cpp "ALL FOR-UPDATE-WRITE CHECKS PASSED" default
 run_verifier_for verify_for_update_writes.cpp "ALL FOR-UPDATE-WRITE CHECKS PASSED" s
+# CSEConfig::noAlias licenses separating distinct *parameters* only. A local
+# pointer/array the function creates (`double* q = p;`, `double* p = arr;`) and
+# a global whose address the caller passed can still reach a parameter read.
+# The old implementation disabled cross-root interference for every root under
+# noAlias, miscompiling all three shapes in the default profile.
+run_verifier_for verify_noalias_scope.cpp "ALL NOALIAS-SCOPE CHECKS PASSED" default
+run_verifier_for verify_noalias_scope.cpp "ALL NOALIAS-SCOPE CHECKS PASSED" s
 # CleanupPass regressions: a local read only as a store index used to have its
 # declaration deleted. The plain cases fail to compile; the shadow case compiles
 # and writes the wrong slot, so only the values catch it.
@@ -1698,6 +1705,18 @@ if out="$(twin_run "$FIXTURES/for_update_writes.cpp" 2)"; then
   echo "ok    for_update_writes twin diff ($(echo "$out" | tail -1))"
 else
   echo "FAIL  for_update_writes twin diff (a for-update write was missed)" >&2
+  echo "$out" >&2
+  exit 1
+fi
+
+# The noAlias-scope class under -s: the local array + local pointer twin is
+# scalar-only, so the generated differential exercises it. The parameter-copy
+# and global shapes are called explicitly by verify_noalias_scope (their
+# signatures are not scalar).
+if out="$(twin_run "$FIXTURES/noalias_scope.cpp" 1)"; then
+  echo "ok    noalias_scope twin diff ($(echo "$out" | tail -1))"
+else
+  echo "FAIL  noalias_scope twin diff (a local alias was missed under -s)" >&2
   echo "$out" >&2
   exit 1
 fi

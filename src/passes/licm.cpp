@@ -99,7 +99,7 @@ bool isHoistable(DAGNode* node, const HoistCtx& ctx) {
   if (!isSpeculatable(node)) return false;
 
   std::unordered_set<std::string> reads;
-  collectReadNames(node, reads);
+  collectStableReadNames(node, reads);
   for (const std::string& name : reads) {
     if (ctx.declared.count(name)) return false;
     if (ctx.aliases.writeAffectsRead(ctx.loopWrites, name)) return false;
