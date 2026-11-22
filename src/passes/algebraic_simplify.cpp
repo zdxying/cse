@@ -82,15 +82,12 @@ class AlgebraicSimplifyVisitor {
   // Apply the first rule that fires to a single node and return its result (the
   // node itself when nothing applies). Children are assumed already simplified.
   //
-  // The rules are split into two tiers. The *exact* tier is always on: those
-  // rewrites are bit-identical for IEEE-754 (including +-0.0, +-inf, NaN and
-  // subnormals), so even the conservative profile keeps them -- they need no
-  // commutativity/associativity premise and change no special value. The
-  // *assumption* tier needs an algebraic premise or changes a special value and
-  // stays behind its switch: `sortCommutative` and `normalizeProduct` behind
-  // `numeric_` (unsafe for overloaded operators / rounding), and the
-  // special-value identities inside `applyIdentities` behind
-  // `unsafeIdentities_` (they check it themselves).
+  // Rules form two tiers. The *exact* tier is always on: bit-identical for
+  // IEEE-754, +-0.0 / +-inf / NaN / subnormals included, and needing no
+  // algebraic premise. The *assumption* tier is behind a switch: `numeric_`
+  // gates `sortCommutative` and `normalizeProduct` (unsafe for overloaded
+  // operators or rounding); `unsafeIdentities_` gates the special-value
+  // identities in `applyIdentities` (which check it themselves).
   DAGNode* applyRules(DAGNode* node) {
     if (node->kind == NodeKind::UnaryOp && !node->operands.empty()) {
       DAGNode* result = applyIdentities(node);  // --a -> a is exact
@@ -158,20 +155,14 @@ class AlgebraicSimplifyVisitor {
   // The numeric kind of a zero identity's result, or Unknown when the rewrite
   // must be skipped.
   //
-  // joinNumericKind is deliberately conservative: a load, a call or a
-  // template-dependent member has no provable kind, so it reports Unknown and
-  // the identity would never fire on `0.0 * a[i]` or a lattice `0 * cell[i]`.
+  // joinNumericKind reports Unknown for a load, call or template-dependent
+  // member, so the identity would never fire on `0.0 * a[i]` or `0 * cell[i]`.
   // Two narrower answers are sound:
-  //
-  //   * a floating *literal* operand fixes the result type by the usual
-  //     arithmetic conversions (`double * int` is double), whatever the other
-  //     operand's type is -- no assumption needed;
-  //   * `assumeFloatOperands_` says an unprovable operand is floating, which is
-  //     how a project whose every field is floating recovers the fold for an
-  //     *integer* zero literal like the lattice `0`.
-  //
-  // A proven Int (both operands integral) always wins: `(0 * k + 2) / 4` is 0
-  // for an int k, and must never be folded to a floating 0.0.
+  //   * a floating literal operand fixes the result type by the arithmetic
+  //     conversions (`double * int` is double), whatever the other operand is;
+  //   * `assumeFloatOperands_` treats an unprovable operand as floating, which
+  //     recovers the fold for an integer zero literal like the lattice `0`.
+  // A proven Int always wins: `(0 * k + 2) / 4` is 0 for an int k.
   NumericKind zeroIdentityKind(const DAGNode* node, const DAGNode* lhs,
                                const DAGNode* rhs) {
     if (node->numKind != NumericKind::Unknown) return node->numKind;
@@ -184,26 +175,19 @@ class AlgebraicSimplifyVisitor {
     return NumericKind::Unknown;
   }
 
-  // x * 2 -> x + x. Exact in IEEE-754 (doubling only changes the exponent), and
-  // overflow behaves the same way, so for *values* it needs no opt-in.
+  // x * 2 -> x + x. Exact in IEEE-754 (doubling only changes the exponent),
+  // overflow included, so for *values* it needs no opt-in.
   //
-  // It does duplicate the operand, though, so it may only be applied to an
-  // operand that can be evaluated twice. `2 * f()` calls f once while
-  // `f() + f()` calls it twice; `2 * ++y` increments y once while `++y + ++y`
-  // increments it twice and returns a different number.
+  // It duplicates the operand, so the operand must be safe to evaluate twice:
+  // `2 * f()` calls f once, `f() + f()` twice; `2 * ++y` increments y once,
+  // `++y + ++y` twice and returns a different number. Use the *deep*
+  // `isReferentiallyTransparent`, not the operand's `pure` flag: `pure` does
+  // not propagate, so `2 * (f() + 1.0)` is a pure Add over an impure call.
   //
-  // The gate is the *deep* `isReferentiallyTransparent`, not the operand's own
-  // `pure` flag: `pure` is not propagated to the parent, so `2 * (f() + 1.0)` is
-  // a Mul whose operand is a BinaryOp with `pure == true` even though the call
-  // inside it is impure. A shallow check duplicated the call.
-  //
-  // The operand must also be a leaf. Duplicating a compound expression is only
-  // code-size-neutral once: the next `* 2` sees the Add this rule just built and
-  // would double it again, so `x * 2 * 2 * ...` stays O(n) distinct nodes but
-  // has an expanded tree of 2^n terms. The recursive walks and codegen print
-  // each occurrence, so a 114-byte source crashed the default profile and a
-  // 76-byte one emitted over a megabyte under -s. A non-leaf operand keeps the
-  // multiplication; the exact-value identity is not worth exponential output.
+  // The operand must also be a leaf. A compound operand would make the next
+  // `* 2` double the Add again, so `x * 2 * 2 * ...` stays O(n) nodes but
+  // expands to 2^n printed terms -- a 76-byte source emitted over a megabyte
+  // under -s. A non-leaf operand keeps the multiplication.
   DAGNode* strengthReduce(DAGNode* node) {
     if (node->op != OpCode::Mul) return node;
     DAGNode* lhs = node->operands[0];
@@ -328,20 +312,14 @@ class AlgebraicSimplifyVisitor {
   // Factor negations out of a multiplication so opposite signs collapse onto a
   // shared positive subexpression:
   //   a * (-b) → -(a * b),  (-a) * b → -(a * b),  (-a) * (-b) → a * b
-  // Sign moves are exact for IEEE floating point, and let sign-flipped
-  // subexpressions share a common factor.
   //
-  // Exactness, measured over +-0.0 / +-inf / subnormals / NaN: every finite and
-  // infinite product is bit-identical to the source. The one difference is the
-  // *sign bit of a NaN* produced by 0 * inf (or inf * 0), where the source has
-  // the IEEE "invalid" form (sign bit set) and the rewritten form propagates the
-  // negated operand's sign instead. A NaN payload/sign is not an observable
-  // value under IEEE-754 (isnan() and the comparison operators cannot see it),
-  // so the exact tier keeps the rule unconditionally -- moving it behind
-  // `numeric_` would cost `-s` the equilibrium kernel's opposite-direction
-  // sharing (93 -> 84 flops). `verify_exact_identities.cpp` pins both halves of
-  // that trade: the value is exact for every non-NaN operand, and a NaN stays a
-  // NaN.
+  // Exact for every finite and infinite product, +-0.0 / +-inf / subnormals
+  // included. The one difference is the sign bit of a NaN from 0 * inf, which
+  // IEEE-754 does not expose (isnan() and comparisons cannot see it). The exact
+  // tier therefore keeps the rule unconditionally; behind `numeric_` it would
+  // cost -s the equilibrium kernel's opposite-direction sharing (93 -> 84
+  // flops). `verify_exact_identities.cpp` pins both: non-NaN stays exact, NaN
+  // stays NaN.
   DAGNode* normalizeSign(DAGNode* node) {
     if (node->kind != NodeKind::BinaryOp || node->op != OpCode::Mul) return node;
     if (node->operands.size() != 2) return node;

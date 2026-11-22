@@ -27,18 +27,14 @@ bool isMarkerComment(const std::string& text) {
 }  // namespace
 
 // A region is a `//@cse` marker line followed by the code it marks. Boundaries
-// are found from the lexer's token stream -- `{`/`}` depth for a `{ ... }`
-// body, or a top-level `;` for a declaration -- rather than by counting raw
-// characters. This is the same tokenizer the parser runs on, so braces and
-// semicolons inside comments, string literals and character literals are
-// already gone from the stream and cannot desync the count.
+// come from the lexer's token stream -- `{`/`}` depth for a body, a top-level
+// `;` for a declaration -- so braces and semicolons inside comments or literals
+// are already gone and cannot desync the count.
 //
-// The same stream decides whether the region holds a preprocessing directive
-// (`#if`, `#pragma`, ...). That is a token-level question on purpose: a `#` in
-// a comment or a string literal is part of that literal's token and must not be
-// mistaken for one, while a `#` that follows a comment on the same line *is* a
-// directive (C++ replaces a comment with one space before recognising them).
-// Scanning raw lines for a leading `#` got both directions wrong.
+// The same stream detects a preprocessing directive (`#if`, `#pragma`, ...),
+// which is a token-level question: a `#` in a comment or literal is part of
+// that token, while a `#` after a comment on the same line *is* a directive
+// (C++ replaces a comment with one space). Scanning raw lines gets this wrong.
 std::vector<CSERegion> RegionExtractor::extract(const std::string& source) const {
   Lexer lexer(source, CSEConfig{});
   auto tokens = lexer.tokenize(/*keepComments=*/true, /*tolerant=*/true);

@@ -13,20 +13,17 @@ namespace cse {
 
 // A multiset of the observable effects a body performs, one entry per impure
 // call and per increment/decrement, counted per *occurrence* -- a node shared by
-// CSE and printed at three use sites counts three times, because the question is
-// how many effects the emitted code performs.
+// CSE and printed at three use sites counts three times.
 //
-// An atom names what the effect *is*, not where it lands:
+// An atom names the effect, not where it lands:
 //   "call:<callee>"        an impure call to <callee>
 //   "incdec:++:pre"        any prefix increment
 //   "incdec:--:post"       any postfix decrement
-// The increment/decrement atom deliberately omits its target: the loop unroller
-// alpha-renames body locals (`t` -> `t__u0`), so a name-keyed atom would report
-// a rename as a dropped effect. Two effects are likewise excluded as
-// loop-control rather than observable: the loop's own induction step
-// (`for (...; ++i)`) is not counted, and stores are excluded entirely, since
-// dead-store elimination legitimately removes a store to private storage. An
-// increment/decrement is kept even when its target is otherwise dead (see DCE),
+// The incdec atom omits its target because the unroller alpha-renames locals
+// (`t` -> `t__u0`), and a name-keyed atom would report the rename as a dropped
+// effect. Two non-effects are excluded: a loop's own induction step
+// (`for (...; ++i)`) and stores, which DCE may legitimately remove from private
+// storage. An incdec is kept even when its target is otherwise dead (see DCE),
 // so its disappearance is always a violation.
 using EffectSignature = std::map<std::string, int>;
 
@@ -36,18 +33,16 @@ EffectSignature effectSignature(StmtIR* body);
 
 // The effects of `body` in **program order**, as an ordered list of atoms.
 //
-// `effectSignature` answers "how many of each effect"; this answers "in what
-// order do they happen". The distinction matters because reordering two effects
-// (an impure call past a read of what it writes, two `++` across a read of their
-// operand) changes behavior while leaving the multiset untouched -- which is how
-// a reassociation of `state + f() + state` could compile into
-// `state + state + f()` with `f` writing `state` (see tests/fixtures/
-// effect_order.cpp). A pass that reorders observable effects must declare it,
-// the way it declares `preservesEffects() == false`.
+// `effectSignature` answers "how many"; this answers "in what order".
+// Reordering two effects -- an impure call past a read of what it writes, two
+// `++` across a read of their operand -- changes behavior while leaving the
+// multiset untouched: `state + f() + state` may become `state + state + f()`
+// with `f` writing `state` (tests/fixtures/effect_order.cpp). A pass that
+// reorders effects must declare it, just as it declares
+// `preservesEffects() == false`.
 //
-// The order is the IR's evaluation order: statements in sequence, an
-// expression's operands left to right (the builder builds them in a fixed
-// order), a for-loop's init/cond/update/body in that order.
+// The order is the IR's evaluation order: statements in sequence, operands left
+// to right, a for-loop's init/cond/update/body in that order.
 std::vector<std::string> effectSequence(StmtIR* body);
 
 // Compare two ordered effect sequences and describe any violation, or return ""

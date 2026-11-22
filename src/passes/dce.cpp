@@ -15,36 +15,26 @@ namespace cse {
 
 namespace {
 
-// (The side-effect test, the use count and the owned-storage test all come from
-// the shared modules; they used to be private copies here and in loop_unroll,
-// which is how they drifted.)
+// The side-effect, use-count and owned-storage tests live in the shared
+// modules.
 
 // Every name the function introduces itself *as private storage*: value
-// parameters plus local declarations.
-//
-// Dropping a store to one of these can only throw away work nothing can observe.
-// A store to a *global* cannot be judged that way -- the region never
-// declares it, so it names storage that outlives the call, and the write is
-// still visible after the function returns:
+// parameters plus local declarations. Dropping a store to one of these discards
+// work nothing can observe; a store to anything else may be visible after the
+// call:
 //
 //   double g = 0.0;
 //   //@cse
-//   double f(double a) { g = a; return a; }   // `g = a;` used to be deleted
-//   //@cse
+//   double f(double a) { g = a; return a; }   // `g = a;` must stay
 //
-// "nothing in this function reads it back" is not the same as "nothing can see
-// it".
+// A reference is never private storage, parameter or local: `double& r = v;
+// r = 1.0;` writes `v`. A pointer qualifies, since reassigning it changes only
+// the local copy. An unresolved spelling may be a reference (`using RealRef =
+// double&;` leaves no `&` to see), so it is not owned either.
+// `IRBuilder::classifyType` (ir/alias_class.h) owns the classification.
 //
-// A *reference* is not private storage, whether it arrives as a parameter or as
-// a local declaration: `void setv(double& v) { v = 1.0; }` writes the caller's
-// object and `double& r = v; r = 1.0;` writes whatever `r` binds. Both were
-// treated as owned, so the store looked dead and was deleted. A pointer is
-// different -- reassigning the pointer itself only changes the local copy, so
-// it stays owned. An *unknown* type (a typedef for `double&`, say) may be a
-// reference, so it cannot be proven owned either: `void sf(RealRef r)` lost
-// `r = 1.0` because the spelling carried no `&`.
-// `IRBuilder::classifyType` (with `ir/alias_class.h`) owns the classification.
-// A class with an effectful `operator=` remains a documented DCE limitation.
+// Limit: a class with an effectful `operator=` is still treated as a plain
+// store.
 bool isPrivateStorage(AliasClass c) {
   // A bare pointer/array *variable* is owned like a scalar: element writes
   // arrive as `targetExpr` and are excluded separately. Globals, the
@@ -197,16 +187,13 @@ bool pruneBlock(BlockIR* block,
         remove = true;
     } else if ((*it)->kind == StmtIRKind::Assign) {
       auto* assign = static_cast<AssignIR*>(it->get());
-      // Three independent reasons to keep a store; each was a wrong-code bug of
-      // its own before:
-      //   * a complex lvalue (`a[i] = v;`, `p->f = v;`) writes through memory,
-      //     and its lvalue is not a name that could be reasoned about;
-      //   * the target is not a local this function declares, so it may name a
-      //     global, where the write outlives the call;
-      //   * the value has an effect even though its result is discarded:
-      //     `unused = y++;` increments `y`, and deleting the statement deleted
-      //     the increment with it -- the function returned `a` instead of
-      //     `a + 1`, silently.
+      // Three independent reasons to keep a store:
+      //   * a complex lvalue (`a[i] = v;`, `p->f = v;`) writes through memory;
+      //   * the target is not a local this function declares, so it may be a
+      //     global whose write outlives the call;
+      //   * the value has an effect even if its result is discarded:
+      //     `unused = y++;` increments `y`, so deleting the statement would
+      //     lose a side effect.
       auto rit = reads.find(assign->target);
       if (!assign->targetExpr && owned.count(assign->target) &&
           (rit == reads.end() || rit->second == 0) &&
@@ -222,15 +209,10 @@ bool pruneBlock(BlockIR* block,
   }
 
   // Recurse into nested scopes. A nested `if` / `for` body / bare `{ }` is a
-  // separate block whose own statements were never visited: a dead declaration
-  // or a dead store to a private local inside one survived every round. Cleanup
-  // already recurses (`pruneNested`); DCE did not, so the two disagreed about
-  // what "dead code" means.
-  //
-  // `reads` and `written` are whole-function sets, so reusing them for a nested
-  // block is conservative: a declaration is removed only when nothing anywhere
-  // in the function reads it and nothing writes it. Names are alpha-renamed per
-  // scope by the builder, so two scopes cannot share one by accident.
+  // separate block that would otherwise never be pruned. Reusing the
+  // whole-function `reads`/`written` sets is conservative: a declaration goes
+  // only when nothing anywhere reads it and nothing writes it. The builder
+  // alpha-renames per scope, so two scopes cannot share a name by accident.
   for (auto& s : block->stmts) {
     if (pruneNested(s.get(), reads, written, owned)) changed = true;
   }

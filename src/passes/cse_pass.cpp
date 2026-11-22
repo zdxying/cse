@@ -82,25 +82,14 @@ int countNonLeafNodes(BlockIR* block) {
 }
 
 // ===== Nested (conditionally executed) node collection =====
-// A subexpression that appears in a nested statement (inside an if/else/loop)
-// must not be hoisted to the top level by CSE: that would speculate the
-// computation. Such nodes are excluded from extraction.
+// A subexpression inside a nested statement (if/else/loop) must not be hoisted
+// to the top level: that would speculate it. Such nodes are excluded.
 //
-// That statement-level rule is deliberately blunt. The *expression-level* lazy
-// operators need a finer answer, because "hoist it out" is safe for most
-// operands and unsafe for a few:
-//
-//   * `cond ? then : else` -- `then`/`else` are guarded, `cond` is not;
-//   * `a && b` / `a || b` -- `b` is guarded, `a` is not.
-//
-// Hoisting a guarded operand evaluates it unconditionally. For `a * b` that
-// yields the same value, so the extraction is still worth doing; for `1 / k` or
-// `arr[i]` it can trap, so it must not happen. `isSpeculatable`
-// (analysis/purity.h) is exactly that distinction, and it is the predicate the
-// candidate filter consults for nodes in `guardedNodes`.
-//
-// Missing this was a silent miscompile: `k ? 1/k : 0` written twice had its
-// `1/k` extracted to the top, so it ran unconditionally and trapped at k = 0.
+// Lazy operators are finer: `cond ? then : else` guards its arms but not the
+// condition, and `a && b` / `a || b` guards the right operand but not the left.
+// Hoisting a guarded operand makes it run unconditionally: harmless for `a*b`,
+// a trap for `1/k` or `arr[i]`. `isSpeculatable` (analysis/purity.h) is the
+// predicate the candidate filter applies to nodes in `guardedNodes`.
 
 // Every node reached through a lazy operator's guarded operand.
 static void collectGuardedExprNodes(DAGNode* e,
@@ -165,13 +154,12 @@ static void collectNestedNodes(StmtIR* stmt, bool nested,
 }
 
 // ===== Write / dependency analysis =====
-// The IR interns variables by name (IRModule::getVar), so reassigning a
-// variable does NOT create a new node: two textually identical subexpressions
-// stay the same DAG node even though they denote different values. Extracting
-// such a node to a single definition point would therefore bind every later use
-// to the value computed at that point, which is wrong whenever one of the
-// variables it reads has been written in between. `collectWriteLocations` (in
-// ir/location.h, shared with ValueProp) supplies the first half of that check.
+// Variables are interned by name (IRModule::getVar), so reassigning one does
+// not create a new node: two textually identical subexpressions stay the same
+// DAG node even though they denote different values. Extracting such a node to
+// one definition point binds every later use to that value, which is wrong when
+// a variable it reads was written in between. `collectWriteLocations`
+// (ir/location.h, shared with ValueProp) supplies the written set.
 
 // Is it safe to hoist `node` to just before statement `insertPos`, given that it
 // is used by the statements in `uses`? Only if no statement strictly between the
@@ -220,22 +208,18 @@ void CSEPass::run(IRModule& module) {
   AliasInfo aliases =
       AliasInfo::build(root, &module.funcSig, _crossAliasable);
 
-  // The extraction loop used to rescan every statement several times per
-  // extracted candidate (node sets, nested/guarded sets, write sets, then a
-  // second scan for the insertion point), which is O(candidates * statements).
-  // The state below is built once and maintained incrementally:
+  // Built once instead of rescanning statements per candidate:
   //
   //   nodeToStmts   non-leaf node -> top-level statement positions using it
   //   writesPerStmt aligned with block->stmts; a fresh temporary writes nothing
-  //   nestedNodes   invariant: an extraction is top-level and cannot remove a
-  //                 nested occurrence (a nested candidate was filtered out)
-  //   guardedNodes  rebuilt only when the extracted node was itself guarded;
-  //                 moving a guarded subtree into its own initializer preserves
-  //                 the guard for the arms
+  //   nestedNodes   an extraction is top-level and cannot remove a nested
+  //                 occurrence (nested candidates are filtered out)
+  //   guardedNodes  rebuilt only when the extracted node was guarded; moving a
+  //                 guarded subtree into its own initializer keeps the guard
   //
-  // The extraction still replaces one candidate per iteration: a new temporary
-  // can change the statement count of a subexpression, so the candidate set is
-  // rebuilt from the maintained index rather than guessed in one pass.
+  // One candidate is still replaced per iteration: a new temporary can change
+  // a subexpression's statement count, so the candidate set is rebuilt from the
+  // index rather than guessed in one pass.
   std::unordered_map<DAGNode*, std::vector<size_t>> nodeToStmts;
   std::vector<LocationSet> writesPerStmt(block->stmts.size());
   for (size_t i = 0; i < block->stmts.size(); i++) {

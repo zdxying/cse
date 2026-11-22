@@ -23,16 +23,15 @@ class Lexer {
   // named `std::string` alive for the lexer's lifetime.
   explicit Lexer(std::string&& source, const CSEConfig& config = {}) = delete;
 
-  // Tokenize the source. When `keepComments` is false (the default, and what
-  // the parser wants) comments are skipped. The region extractor passes true so
-  // it can see `//@cse` markers and never has to scan comment text itself.
+  // Tokenize the source. When `keepComments` is false (the default, for the
+  // parser) comments are skipped; the region extractor passes true so it can
+  // see `//@cse` markers.
   //
   // `tolerant` makes the lexer never throw: an unrecognized byte is skipped and
-  // an out-of-range numeric literal becomes 0. The extractor uses it because it
-  // lexes the *whole file*, including regions and passthrough text the parser
-  // will never accept; a strict pass would abort on the first stray byte and
-  // lose every region. The parser's own lexer stays strict, so a genuinely
-  // unreadable region is still reported with a position.
+  // an out-of-range literal becomes 0. The extractor lexes the *whole file*,
+  // including text the parser will reject, so a strict pass would lose every
+  // region on the first stray byte. The parser's lexer stays strict, so a
+  // genuinely unreadable region is still reported with a position.
   std::vector<Token> tokenize(bool keepComments = false, bool tolerant = false);
 
  private:

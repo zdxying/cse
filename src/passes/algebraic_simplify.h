@@ -7,14 +7,14 @@ namespace cse {
 
 // Algebraic Simplification Pass
 //
-// Two tiers of rules. The *exact* tier is always applied: `a * 1 -> a`,
-// `a / 1 -> a`, `a - 0 -> a`, `--a -> a`, `a + (-b) -> a - b`, `a - (-b) -> a + b`,
+// Two tiers. The *exact* tier always applies: `a * 1 -> a`, `a / 1 -> a`,
+// `a - 0 -> a`, `--a -> a`, `a + (-b) -> a - b`, `a - (-b) -> a + b`,
 // `a * 2 -> a + a` (leaf operands only), `(-a)*(-a) -> a*a` and sign
-// normalization -- each bit-exact for IEEE-754 including +-0.0 / +-inf / NaN /
-// subnormals. The *assumption* tier
-// is gated: reordering/regrouping by the constructor flags below, and the
-// special-value identities (`x/x -> 1`, `0/x -> 0`, `x-x -> 0`, `x*0 -> 0`,
-// `x+0 -> x`, `0-x -> -x`) by unsafeFpIdentities.
+// normalization -- each bit-exact for IEEE-754, +-0.0 / +-inf / NaN /
+// subnormals included. The *assumption* tier is gated: reordering/regrouping
+// by the constructor flags, and the special-value identities (`x/x -> 1`,
+// `0/x -> 0`, `x-x -> 0`, `x*0 -> 0`, `x+0 -> x`, `0-x -> -x`) by
+// unsafeFpIdentities.
 class AlgebraicSimplifyPass : public Pass {
  public:
   // commutative/associative: whether the numeric reordering rules (`a*b == b*a`,

@@ -15,14 +15,13 @@ namespace {
 
 // Format a constant for code emission with round-trip precision.
 //
-// Negative zero is not zero: `1.0 / -0.0` is -inf while `1.0 / 0.0` is +inf, so
-// the sign has to survive emission. Without this the `val == floor(val)` branch
-// below turns it into "0" or "0.0" -- losing the sign, i.e. making it +0.0.
+// Negative zero is not zero: `1.0 / -0.0` is -inf, `1.0 / 0.0` is +inf, so the
+// sign must survive emission; the `val == floor(val)` branch would otherwise
+// emit "0" or "0.0".
 //
-// `isFloat` keeps the type of an integral-valued constant. `4.0 / 3` is
-// 1.333... while `4 / 3` is 1, so a floating constant must keep its decimal
-// point even when its value is whole; an integer constant is emitted bare (and
-// a subscript index is normalized to an integer by the backend).
+// `isFloat` keeps the type: `4.0 / 3` is 1.333... while `4 / 3` is 1, so a
+// floating constant keeps its decimal point even when whole. An integer
+// constant is emitted bare (a subscript index is normalized by the backend).
 std::string formatConst(double val, bool isFloat) {
   if (val == 0.0 && std::signbit(val)) return "-0.0";
   if (val == std::floor(val) && std::fabs(val) < 1e15) {
@@ -49,16 +48,14 @@ bool looksFloating(const std::string& text) {
 }  // namespace
 
 NumericKind numericKindOfType(const std::string& type) {
-  // A pointer's kind is not the kind of its pointee: a double* used in
-  // arithmetic is not a floating expression. Templates/vectors are lowered per
-  // component, so the vector name itself carries no scalar kind. A reference
-  // denotes its referent's kind.
+  // A pointer's kind is not its pointee's: a `double*` in arithmetic is not a
+  // floating expression. Templates/vectors are lowered per component, so the
+  // vector name carries no scalar kind. A reference denotes its referent's.
   //
-  // Match *identifier tokens* case-sensitively, not substrings: `interval` and `intensity` both
-  // contain "int" and were classified as integer, which let the zero
-  // identities substitute an integer constant for a user-defined (or floating)
-  // expression. A token that names no builtin scalar type leaves the kind
-  // Unknown, which is the conservative answer.
+  // Match *identifier tokens* case-sensitively, not substrings: `interval` and
+  // `intensity` contain "int" and were classified as integer, letting the zero
+  // identities substitute an integer constant for a floating expression. An
+  // unrecognized token leaves the kind Unknown, the conservative answer.
   std::string token;
   auto kindOfToken = [](const std::string& t) -> NumericKind {
     static const char* kFloat[] = {"double", "float"};

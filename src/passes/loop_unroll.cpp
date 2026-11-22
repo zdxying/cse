@@ -137,14 +137,11 @@ void freshenStmt(IRModule& mod, StmtIR* stmt) {
 // Rename a local variable's declaration and assignment targets in a statement
 // tree (uses are handled separately via substituteStmt).
 //
-// The renamed variable must inherit the original's numeric kind. `numKind` is
-// derived metadata (dag_node.h) that the builder sets when it sees the
-// declaration, so a fresh name it has never seen stays `Unknown` -- and a
-// rewrite that needs the kind (folding `v / v` to `1`, dropping a floating
-// `1.0` factor) then refuses to fire. Renaming a `double` local to `v__u0`
-// used to leave that iteration's copy untyped while the original was `Float`,
-// so the same source optimized differently depending on whether its loop was
-// unrolled.
+// The new name must inherit the original's numeric kind. `numKind` is derived
+// metadata (dag_node.h) set from the declaration, so a fresh name stays
+// `Unknown`, and kind-dependent rewrites (folding `v / v` to `1`, dropping a
+// floating `1.0` factor) then refuse to fire. Without the inherited kind, the
+// same source optimized differently depending on whether its loop unrolled.
 void renameLocal(IRModule& mod, StmtIR* stmt, const std::string& from,
                  const std::string& to) {
   if (!stmt) return;
@@ -190,18 +187,14 @@ void renameLocal(IRModule& mod, StmtIR* stmt, const std::string& from,
 
 // Does the statement tree write to `name`?
 //
-// This has to see *every* kind of write, not just an `AssignIR` target. The
-// kind-by-kind version it replaces listed only `AssignIR`, so a `++`/`--`
-// (`i++` in the loop body, `t--` on a body-local) or an assignment spelled as
-// an expression was invisible. The unroller then substituted a constant into an
-// increment (`0.0++`) or inlined a local into its own `++` (`(a + 1.0)++`),
-// neither of which compiles.
+// Every write kind counts, not just an `AssignIR` target: a `++`/`--` or an
+// assignment spelled as an expression must be seen too, or the unroller can
+// substitute a constant into an increment (`0.0++`) or inline a local into its
+// own `++` (`(a + 1.0)++`), neither of which compiles.
 //
-// `collectWriteLocations` (ir/location.h) owns the complete set of written
-// locations --
-// inc/dec, expression-assignments, structured store roots and a `for` update
-// normalized out of the expression tree -- so this test cannot go stale again
-// when a write shape is added.
+// `collectWriteLocations` (ir/location.h) owns the complete set -- inc/dec,
+// expression-assignments, structured store roots and a `for` update -- so this
+// test covers a newly added write shape.
 bool reassignedIn(StmtIR* stmt, const std::string& name,
                   const AliasInfo& aliases) {
   if (!stmt) return false;
@@ -316,22 +309,15 @@ void collectDeclInits(StmtIR* stmt,
   }
 }
 
-// Is every node in `e` referentially transparent? See
-// `isReferentiallyTransparent` in analysis/purity.h -- a node carrying
-// `pure == false` (a non-shareable load, an impure call, a `++`/`--`) denotes a
-// different value at a different point, so it may neither be repeated nor moved.
+// Is a body-local declaration's initializer safe to inline at every use?
 //
-// A body-local declaration can be unrolled only if its initializer can be
-// inlined at every use and the variable is never reassigned.
-//
-// "Inlined at every use" means the initializer is evaluated at each use site,
-// which may sit *after* a store the original declaration preceded. It must
-// therefore be referentially transparent (`isReferentiallyTransparent`), and it
-// must not itself write (`hasObservableEffect`, which also catches an assignment
-// spelled as an expression -- that node has `pure == true`). The earlier test
-// asked only "contains an impure call", which missed non-shareable loads
-// entirely: `double t = a[i]; a[i] = 0; use(t);` was rewritten to read `a[i]`
-// after the store.
+// The initializer is re-evaluated at each use site, which may sit *after* a
+// store it originally preceded. So it must be referentially transparent
+// (`isReferentiallyTransparent`) -- a non-shareable load, impure call or
+// `++`/`--` denotes a different value at another point -- and it must not
+// write itself (`hasObservableEffect`, which also catches an assignment
+// spelled as an expression). Otherwise `double t = a[i]; a[i] = 0; use(t);`
+// would read `a[i]` after the store.
 bool declInlinable(DAGNode* init) {
   return init && init->kind != NodeKind::Variable &&
          !hasObservableEffect(init) && isReferentiallyTransparent(init);
@@ -548,14 +534,13 @@ bool isUnsignedCounterType(const std::string& type) {
 
 // The node that replaces the counter in one unrolled iteration.
 //
-// It must denote the same *type* the counter has, not an `int`.
-// `for (double i = 2; i < 4; ++i) s += 4 / i;` is `4.0/2 + 4.0/3` (3.33...),
-// while an integer literal turns each term into an integer division (3). An
-// `unsigned` counter wraps (`i - 5` is huge, not -5), and a `float` counter
-// keeps float precision, so an `int` literal is wrong there too. A cast to the
-// declared type reproduces the prvalue a read of the counter denotes. `int`
-// needs no cast, `auto` was checked above to denote an `int`, and a spelling
-// that cannot be emitted safely (a project typedef) keeps the plain constant.
+// It must denote the counter's *type*, not `int`. `for (double i = 2; i < 4;
+// ++i) s += 4 / i;` is 4.0/2 + 4.0/3, while an integer literal makes each term
+// an integer division (3). An unsigned counter wraps (`i - 5` is huge), and a
+// float counter keeps float precision. A cast to the declared type reproduces
+// the prvalue a read denotes. `int` needs no cast, `auto` denotes `int`, and a
+// spelling that cannot be emitted safely (a project typedef) keeps the plain
+// constant.
 DAGNode* counterValue(IRModule& mod, const std::string& type, int value) {
   DAGNode* literal = mod.createConst(value, std::to_string(value));
   if (type.empty() || type == "int" || type == "auto" ||
@@ -565,16 +550,16 @@ DAGNode* counterValue(IRModule& mod, const std::string& type, int value) {
 }
 
 // Does substituting this integral counter need two spellings: the declared type
-// in a kind-sensitive operation, and a plain integer everywhere else?
+// in a kind-sensitive operation, a plain integer everywhere else?
 //
-// The declared type is only observable where it changes the value (see
-// kindSensitiveOp): `i - 5` wraps on an unsigned counter, and `4 / i` is integer
-// or floating division depending on i's type. Everywhere else -- an index, a
-// call argument, a comparison, an assignment -- the plain value is the same
-// number, and the emitted FreeLB header must keep it a plain number because its
-// consumers parse `cell[0]`, `latset::c<...>(3)` and `if (i == 0)` as numbers.
-// Floating counters are typed everywhere: an argument's type selects the
-// overload, and an index cannot be floating.
+// The declared type is observable only where it changes the value
+// (kindSensitiveOp): `i - 5` wraps on unsigned, and `4 / i` is integer or
+// floating division. Elsewhere -- an index, call argument, comparison,
+// assignment -- the plain value is the same number, and the emitted FreeLB
+// header must keep it plain because its consumers parse `cell[0]`,
+// `latset::c<...>(3)` and `if (i == 0)` as numbers. Floating counters are typed
+// everywhere: an argument's type selects the overload, and an index cannot be
+// floating.
 bool splitsCounterValue(const std::string& type) {
   return type != "int" && type != "auto" && isFundamentalType(type) &&
          numericKindOfType(type) == NumericKind::Int;
@@ -825,14 +810,10 @@ bool matchCountedLoop(ForLoopIR* f, int maxUnroll, std::string& var,
 
   // The counter must not be read outside the loop *statement*. Unrolling
   // splices the body into the parent block and drops the `for`, taking the
-  // counter's declaration with it; a read of `i` after the loop then names
-  // nothing. (Its own condition and update do not count -- they are part of the
-  // statement being replaced.)
-  //
-  // This is not a miscompile of a valid program: `return s + i;` after a
-  // `for (int i = ...)` does not compile in the first place. Refusing still
-  // matters, because turning one compile error into a different one -- or, when
-  // an outer `i` exists, silently rebinding to it -- is the wrong answer.
+  // counter's declaration with it; a later read of `i` then names nothing.
+  // (The condition and update do not count: they belong to the replaced
+  // statement.) Such source does not compile anyway; refusing keeps it that way
+  // instead of turning one error into another or silently binding an outer `i`.
   if (outsideUses) {
     auto it = outsideUses->find(d->name);
     if (it != outsideUses->end() && it->second > 0) return false;
@@ -944,15 +925,12 @@ std::unique_ptr<StmtIR> unrollStmt(
     auto bodyUses = countReadNames(f->body.get());
 
     // Reads of the counter outside this loop statement. `modUses` covers the
-    // whole function; subtracting everything this loop statement reads (body,
-    // condition, update) leaves the reads from the enclosing code. Those are the
-    // ones that would dangle once the loop -- and the counter's declaration --
-    // are gone.
+    // whole function; subtracting what this loop statement reads (body,
+    // condition, update) leaves the enclosing code's reads, which would dangle
+    // once the loop and the counter's declaration are gone.
     //
-    // A body local gets the same treatment below via `gv != bv`, but there the
-    // reference is `globalUses` (the loop statement) because a body local's
-    // uses must be confined to the *body*. The counter's declaration lives in
-    // the loop statement, so its "outside" is the whole function.
+    // A body local is checked the same way with `gv != bv` and `globalUses`
+    // (the loop statement), since a body local's uses must stay in the *body*.
     std::unordered_map<std::string, int> outsideUses;
     {
       std::unordered_map<std::string, int> inside = bodyUses;

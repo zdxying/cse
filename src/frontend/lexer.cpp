@@ -504,20 +504,19 @@ Token Lexer::readBlockComment() {
   return tok;
 }
 
-// `# ...` up to (not including) the newline. The token's text is the raw
+// `# ...` up to (not including) the newline. The token text is the raw
 // directive, `#` included, so the region extractor can report it and the driver
-// can decide the region as a whole is unmodellable. Because the token starts at
-// the `#`, `makeToken()`'s `_col - text.size()` names that byte.
+// can skip the region. The token starts at the `#`, which `makeToken()`'s
+// `_col - text.size()` relies on.
 //
-// A `#` inside a comment or a string literal is part of that literal's token and
-// never gets here. `skipWhitespace()` consumes a block comment before the `#`,
-// which is right: C++ replaces a comment with one space before it recognises
-// directives, so `/* note */ #if 0` IS a directive.
+// A `#` inside a comment or string literal is part of that token and never
+// reaches here. `skipWhitespace()` consumes a block comment first, which is
+// right: C++ replaces a comment with one space, so `/* note */ #if 0` is a
+// directive.
 //
-// The lexer does not verify that the `#` is the first token on its line -- that
-// would need a per-line flag, and `foo # bar` is ill-formed C++ anyway. Treating
-// any such `#` as a directive makes the region pass through unchanged, which is
-// the conservative answer for source the frontend could not compile correctly.
+// The `#` is not required to start its line: that would need a per-line flag,
+// and `foo # bar` is ill-formed anyway. Treating any such `#` as a directive
+// makes the region pass through, the conservative answer.
 Token Lexer::readDirective() {
   // The operator switch has already consumed the `#`, so the token starts one
   // byte back. The scan stops at the newline, leaving `_line`/`_col` on it.

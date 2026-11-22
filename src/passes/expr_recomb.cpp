@@ -50,14 +50,12 @@ class ExprRecombineVisitor {
  private:
   // May `a` and `b` be used as one shared factor?
   //
-  // The rewrite collapses two textual occurrences into a single one, so the
-  // matched subexpression must be referentially transparent: dropping one
-  // evaluation of an impure node (a side-effecting call, a load from a writable
-  // location) changes behaviour. A pure node is interned, so two pure
-  // subexpressions are interchangeable exactly when they are the *same node* --
-  // compare by identity. A structural walk used to live here and drifted: it
-  // compared kind/op/operands but not the cast type, so the distinct pure Cast
-  // nodes `(int)x` and `(float)x` were judged equal and one cast was dropped.
+  // The rewrite collapses two textual occurrences into one, so the matched
+  // subexpression must be referentially transparent: dropping one evaluation of
+  // an impure node (a side-effecting call, a load from a writable location)
+  // changes behaviour. A pure node is interned, so two pure subexpressions are
+  // interchangeable exactly when they are the *same node* -- compare by
+  // identity, cast type included.
   bool samePureExpr(DAGNode* a, DAGNode* b) {
     return a && b && a->pure && b->pure && a->id == b->id;
   }

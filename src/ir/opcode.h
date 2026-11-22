@@ -5,15 +5,10 @@ namespace cse {
 
 // The classification of an operator.
 //
-// It replaces the frontend's character encoding, where the meaning of an
-// operator lived in a bare `char`: `'e'` meant `==`, `'l'` meant `<=`, `'O'`
-// meant `||` (so it would never be confused with bitwise `'|'`), and the same
-// `'-'` meant both subtract and negate depending on the node kind. Every use
-// site had to know that encoding. An OpCode makes the meaning a property of the
-// value, so classification and emission both read from one table.
-//
-// The `char` survives only in the *frontend* AST (src/frontend/ast.h), which
-// the parser fills from tokens; the builder translates it once, here.
+// An OpCode makes an operator's meaning a property of the value, so
+// classification and emission read one table. The frontend AST still spells
+// operators as a `char` (src/frontend/ast.h); the builder translates it here,
+// once.
 enum class OpCode : int {
   None,        // no operator: leaves, calls, casts, array/member accesses
   Add, Sub, Mul, Div, Mod,

@@ -19,8 +19,7 @@ namespace cse {
 namespace {
 
 // `isCheapShareableValue` (analysis/purity.h) owns the "cheap enough to inline
-// at a use site" test. It used to be a private copy here -- and a *differently
-// defined* copy of the same name in algebraic_simplify.cpp.
+// at a use site" test; do not add a local copy.
 
 // Does `init` read only variables that are never reassigned in this function?
 //
@@ -154,19 +153,16 @@ DAGNode* declaredValue(IRModule& mod, const VarDeclIR* decl, bool& ok) {
 //
 // `blocked` = names that must not be inlined (parameters, plus anything
 // written); `written` = names written anywhere, which an initializer may not
-// read. A parameter that is never written is a perfectly stable source of
-// values, so the two sets cannot be conflated.
+// read. A never-written parameter is a stable source of values, so the two
+// sets cannot be conflated.
 //
-// Only `VarDecl` initializers qualify. Plain assignments are deliberately left
-// out: `toRemove` can only drop declarations, so inlining an assignment would
-// leave the assignment behind while its uses were rewritten anyway -- and the
-// assignment target is by definition a written name, so the `blocked` test
-// already rejects it.
+// Only `VarDecl` initializers qualify. Inlining an assignment would leave the
+// assignment behind (`toRemove` drops declarations only) while rewriting its
+// uses -- and its target is written, so `blocked` already rejects it.
 //
-// A name that is the referent of a reference declaration (`T& r = name;`) is
-// also left out: substituting its value into the binding would produce an
-// ill-formed or semantically different reference (see
-// AliasInfo::isAliasedReferent).
+// A reference declaration's referent (`T& r = name;`) is also excluded:
+// substituting its value into the binding would be ill-formed or change
+// semantics (AliasInfo::isAliasedReferent).
 void walkStmt(StmtIR* stmt, IRModule& mod,
               const std::unordered_set<std::string>& blocked,
               const LocationSet& written, const AliasInfo& aliases,

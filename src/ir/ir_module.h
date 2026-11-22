@@ -71,17 +71,12 @@ class IRModule {
 
   // ----- Generated names -----
   //
-  // Every pass that *invents* a name -- the builder's alpha-renaming
-  // (`x__s1`), the unroller's per-iteration locals (`t__u0`), CSE's
-  // materialized temporaries (`_cse_0_7`) -- used to concatenate a suffix and
-  // hope. Nothing checked the result against the names already in the function,
-  // so a user variable called `_cse_0_7` silently became the *same* node as the
-  // extracted temporary (variables are interned by name), and a user parameter
-  // called `t__u0` collided with an unrolled iteration's renamed local.
-  //
-  // `freshName` is the one authority: it returns `base`, `base_1`, `base_2`, ...
-  // -- the first spelling that is neither an existing variable nor reserved --
-  // and reserves it, so two callers can never be handed the same name.
+  // Passes invent names (`x__s1`, `t__u0`, `_cse_0_7`), and variables are
+  // interned by name: a user variable called `_cse_0_7` would become the same
+  // node as the extracted temporary. `freshName` is the one authority. It
+  // returns `base`, `base_1`, `base_2`, ... -- the first spelling that is
+  // neither an existing variable nor reserved -- and reserves it, so two
+  // callers never get the same name.
   std::string freshName(const std::string& base);
 
   // Reserve `name` so a later freshName() will not hand it out. Used for names
@@ -193,16 +188,14 @@ class IRModule {
 // what it points at, and a vector's elements are lowered separately.
 NumericKind numericKindOfType(const std::string& type);
 
-// The numeric kind a node's own shape implies, or its stored kind when the shape
-// carries no rule (a variable's kind comes from its declaration, a load's from
-// the type of what it denotes).
+// The numeric kind a node's own shape implies, or its stored kind when the
+// shape carries no rule (a variable's from its declaration, a load's from what
+// it denotes).
 //
-// `numKind` is derived metadata, not part of node identity (dag_node.h), so the
-// factories compute it from the operands and nothing should ever *change* it
-// behind the operands' backs. IRModule::verify() holds every owned node to this
-// rule, which is what turns a stale kind -- a parent built before its operand's
-// declaration was seen, or a renamed variable that lost its type -- into a check
-// failure instead of a silent capability gap.
+// `numKind` is derived metadata, not identity (dag_node.h), so factories
+// compute it from the operands and nothing changes it behind their backs.
+// IRModule::verify() holds every owned node to this, turning a stale kind into
+// a check failure instead of a silent capability gap.
 NumericKind impliedNumericKind(const DAGNode* n);
 
 }  // namespace cse

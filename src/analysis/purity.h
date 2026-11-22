@@ -6,17 +6,12 @@ namespace cse {
 // ===== The purity questions =====
 //
 // A pass that rewrites, duplicates, reorders or discards an expression is
-// asking one of a few *distinct* questions about it. They are not
-// interchangeable, and the answers were once spread over five files as seven
-// differently-named helpers -- two of them both called `isTrivial` but with
-// different meanings. Conflating them produced silent miscompiles: a rule that
-// duplicated `2.0 * (f() + 1.0)` because it read the shallow per-node flag, and
-// a user member method named `sin` treated as a builtin. This header is the
-// single owner of the questions, each named by what it asks.
+// asking one of a few *distinct* questions. This header owns them, each named
+// by what it asks; do not write a local variant.
 //
-// The leaf fact is `DAGNode::pure` (dag_node.h): a call is pure when its callee
-// is, a load when it reads a read-only location. It is deliberately NOT
-// propagated to the parent, which is why the questions below exist.
+// The leaf fact is `DAGNode::pure` (dag_node.h): a call is pure when its
+// callee is, a load when it reads a read-only location. It is deliberately
+// not propagated to the parent, which is why the questions below exist.
 
 // Does discarding `e`'s value lose an observable effect? An impure call writes
 // or observes mutable state; `++`/`--` writes its operand; and an assignment
@@ -94,34 +89,28 @@ inline bool isCheapShareableValue(const DAGNode* e) {
   }
 }
 
-// Is it safe to evaluate `e` at a point where the original program would *not*
-// have evaluated it?
+// Is it safe to evaluate `e` where the original program would *not* have?
 //
-// A hoisting rewrite moves a subexpression to the top of the statement list.
-// That is fine for an expression that is merely conditionally *skipped*
-// (`k ? a*b : 0` -- computing `a*b` unconditionally yields the same value), but
-// not for one whose evaluation can trap: `k ? 1/k : 0` traps at k = 0 when the
-// division becomes unconditional, and `k ? arr[1000] : 0` may fault.
+// Hoisting moves a subexpression to the top of the statement list. That is fine
+// for an operand that is only conditionally skipped -- computing `a*b` for
+// `k ? a*b : 0` yields the same value -- but not for one that can trap:
+// `k ? 1/k : 0` divides by zero at k = 0 once the division is unconditional,
+// and `k ? arr[1000] : 0` may fault.
 //
-// This is a *different* question from `isReferentiallyTransparent`, and the two
-// disagree exactly on traps: `1/k` is referentially transparent (same value at
-// the same point, safe to repeat or share) yet not speculatable. A pass that
-// hoists must ask this one; a pass that only shares at a fixed point asks the
-// other.
+// This differs from `isReferentiallyTransparent` exactly on traps: `1/k` is
+// transparent (same value, safe to repeat or share) but not speculatable. A
+// pass that hoists asks this; a pass that shares at a fixed point asks that.
 //
-// The lazy operators are handled by their own semantics: hoisting a whole
-// `cond ? a : b` (or `a && b`) keeps its internal short-circuit, so only the
-// always-evaluated part -- the condition / left operand -- has to be
-// speculatable. Hoisting the *branch* on its own is what must be refused.
+// Lazy operators keep their short-circuit when hoisted whole: for
+// `cond ? a : b` or `a && b`, only the always-evaluated condition/left operand
+// must be speculatable. Hoisting a guarded branch alone is refused.
 //
 // Conservative by construction:
 //   * a non-pure node (impure call, non-shareable load, `++`/`--`) carries an
 //     effect or observes memory, so it may not run unconditionally;
-//   * a memory access may fault when its index is out of bounds, which the IR
-//     cannot prove either way;
-//   * a division or modulo whose divisor is not a non-zero constant may trap.
-//     The IR carries no full type, so integer and floating division cannot be
-//     told apart -- both are refused.
+//   * a memory access may fault out of bounds;
+//   * a division or modulo whose divisor is not a known non-zero constant may
+//     trap; int and float division cannot be told apart, so both are refused.
 inline bool isSpeculatable(const DAGNode* e) {
   if (!e) return true;
   if (!e->pure) return false;

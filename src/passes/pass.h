@@ -23,17 +23,12 @@ class Pass {
   // PassManager::runAll and reported by the pass-contract oracle.
   virtual bool preservesEffects() const { return true; }
 
-  // Does this pass reuse computation *across* statements? A pass that answers
-  // yes must consult the write set (AliasInfo::build, src/ir/location.h) at
-  // entry -- variables are interned by name, so without the write-set check two
-  // identical subexpressions around a store are the *same* node and any reuse
-  // across the store is a miscompile. The pass-contract oracle pins the exact
-  // set of default-pipeline passes that declare this, so a pass that starts
-  // reusing across statements without declaring (and checking writes) fails
-  // the oracle rather than waiting for a numerical differential to stumble
-  // into it. Plugin-injected passes (e.g. counter-prop) declare it too; the
-  // oracle sees only the default pipeline, theirs is pinned by their own
-  // verifiers.
+  // Does this pass reuse computation *across* statements? If yes, it must
+  // consult the write set (AliasInfo::build, src/ir/location.h) on entry:
+  // variables are interned by name, so two identical subexpressions around a
+  // store are the *same* node, and reusing one across the store is a
+  // miscompile. The pass-contract oracle pins the default-pipeline passes that
+  // declare this; plugin passes are pinned by their own verifiers.
   virtual bool crossesStatements() const { return false; }
 };
 

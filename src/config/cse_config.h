@@ -61,32 +61,29 @@ struct CSEConfig {
 
   // ---- Declared-type facts ----------------------------------------------
   //
-  // A //@cse region is optimized on its own, but the declarations around it are
-  // not: `using RealRef = double&;` written above the marker makes a parameter
-  // that reads `RealRef y` a reference, and without this table the builder
-  // cannot tell it from a by-value struct parameter. The file driver fills
-  // these from the whole source; a caller that optimizes a bare region may
-  // leave them empty, in which case an unresolved spelling is
-  // `AliasClass::Unknown` and every consumer stays conservative.
+  // Declarations outside the //@cse region are still visible to it:
+  // `using RealRef = double&;` above the marker makes `RealRef y` a reference,
+  // not a by-value struct. The file driver fills these from the whole source; a
+  // caller optimizing a bare region may leave them empty, and then an
+  // unresolved spelling is `AliasClass::Unknown`, which stays conservative.
   //
-  // `typeAliases` maps an alias name to its underlying type spelling.
-  // `valueTypeNames` holds struct/class/enum names: a parameter of such a type
-  // is a by-value copy, not a second name for caller storage.
+  // `typeAliases` maps an alias name to its underlying spelling.
+  // `valueTypeNames` holds struct/class/enum names, a parameter of which is a
+  // by-value copy rather than a second name for caller storage.
   std::unordered_map<std::string, std::string> typeAliases;
   std::unordered_set<std::string> valueTypeNames;
 
-  // Assume an operand whose numeric kind cannot be proven (a load, a call, a
-  // template-dependent member) is floating. It is read wherever a constant's
-  // kind decides a rewrite: the constant-replacing identities (`x * 0`,
-  // `x - x`, `0 / x`, `x / x`) and dropping a constant (`x * 1`, `x / 1`,
-  // `x + 0`, `x - 0`). The result must keep the expression's kind -- an
-  // integer `0` for a double product turns an enclosing `/ 4` into integer
-  // division; when the kind cannot be proven the rewrite is skipped.
+  // Treat an operand whose numeric kind cannot be proven (a load, call or
+  // template-dependent member) as floating. Read wherever a constant's kind
+  // decides a rewrite: the replacing identities (`x * 0`, `x - x`, `0 / x`,
+  // `x / x`) and constant dropping (`x * 1`, `x / 1`, `x + 0`, `x - 0`). The
+  // result must keep the expression's kind: an integer `0` for a double product
+  // turns an enclosing `/ 4` into integer division, so an unprovable kind skips
+  // the rewrite.
   //
-  // Off by default: a generic C++ caller may feed integer arithmetic, where
-  // `(0 * x + 2) / 4` is 0 and must not become 0.5. A project whose fields are
-  // all floating (FreeLB sets it) recovers the fold for `0 * cell[i]`, whose
-  // zero coefficient is an *integer* literal.
+  // Off by default: integer arithmetic is legal, and `(0 * x + 2) / 4` is 0,
+  // not 0.5. A project whose fields are all floating (FreeLB sets it) recovers
+  // the fold for `0 * cell[i]`, whose zero is an *integer* literal.
   bool assumeFloatOperands = false;
 
   // Predicate deciding whether a function call is pure (no side effects, result

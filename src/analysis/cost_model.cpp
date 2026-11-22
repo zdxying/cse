@@ -558,18 +558,17 @@ class CostAnalyzer {
 
   // ---- per-reference cost ------------------------------------------------
   //
-  // Each *reference* to a node is charged, not each distinct node: codegen
-  // re-prints a shared (unmaterialized) node at every use site, while a
-  // CSE-materialized temporary reaches the IR as a single definition (its own
-  // VarDecl) whose uses are cheap Variable references -- so counting by
-  // reference occurrence is exact in both cases. `totalNodes` still reports
-  // the distinct-node count.
+  // Charge each *reference* to a node, not each distinct node. Codegen
+  // re-prints a shared, unmaterialized node at every use site; a
+  // CSE-materialized temporary is a single VarDecl whose uses are cheap
+  // Variable references.
+  // Counting references is exact in both cases; `totalNodes` still reports the
+  // distinct count.
   //
-  // A statement's expression slot is one reference per execution of the
-  // statement's loop context; a node's operand slot is one reference per
-  // reference to the node. Multiplicity therefore propagates multiplicatively
-  // down the DAG. The sub-DAG is walked once in topological order so a shared
-  // subgraph is expanded arithmetically rather than re-traversed.
+  // A statement's slot is one reference per execution of its loop context; an
+  // operand slot is one reference per reference to the node, so multiplicity
+  // propagates multiplicatively. The sub-DAG is walked once in topological
+  // order, expanding a shared subgraph arithmetically.
 
   // A statement's expression slot: `n` is referenced once per execution of the
   // statement's loop context.

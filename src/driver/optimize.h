@@ -68,15 +68,14 @@ struct OptimizeResult {
 };
 
 // Optimize one region of C++ source: Lexer -> Parser -> IRBuilder ->
-// PipelineBuilder -> CodeGen. A region the frontend rejects propagates CSEError;
-// a syntactically valid region holding nothing the frontend models returns
-// SkippedUnsupported with the source in `code`, unchanged and explained in
-// `skipReason`. That includes a region with a preprocessor directive (the AST
-// has no node for one, so regeneration would delete the guard) and one mixing
-// top-level construct categories, whose relative order ParseResult cannot
-// express. The function itself performs no file I/O; `options.verbose` and
-// `options.dumpIR` make the pipeline write pass progress to std::cerr and IR
-// dumps to std::cout.
+// PipelineBuilder -> CodeGen. A region the frontend rejects propagates
+// CSEError; a syntactically valid region holding nothing the frontend models
+// returns SkippedUnsupported with the source in `code`, unchanged, explained in
+// `skipReason`. That includes a preprocessor directive (the AST has no node,
+// so regeneration would delete the guard) and mixed top-level construct
+// categories (ParseResult cannot express their order). No file I/O;
+// `options.verbose`/`options.dumpIR` write progress to std::cerr and dumps to
+// std::cout.
 OptimizeResult optimizeRegion(const std::string& code,
                               const OptimizeOptions& options);
 

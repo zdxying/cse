@@ -30,20 +30,17 @@ inline bool isLoopControl(const StmtIR* s, std::string* which = nullptr) {
 
 // ===== Expression traversal for passes =====
 //
-// A pass almost always wants "every expression this statement owns". Writing
-// that enumeration by hand at each call site is what made element and member
-// stores easy to get wrong: `a[i] = v;` owns *two* expressions -- the lvalue,
-// whose index is ordinary arithmetic, and the value being stored -- and a pass
-// that lists statement kinds itself tends to remember only the second one. Ten
-// copies of that list had drifted apart.
+// A pass wants "every expression this statement owns". Listing them by hand is
+// easy to get wrong: `a[i] = v;` owns *two* expressions -- the lvalue,
+// including its index arithmetic, and the stored value -- and hand-written
+// lists tend to remember only the latter. These functions own the list.
 //
-// These two functions own the list. `visit` receives a reference to the slot so
-// a rewriting pass can assign to it; a pass that only reads can ignore that.
+// `visit` receives a reference to the slot so a rewriting pass can assign to
+// it; a read-only pass can ignore that.
 //
-// includeLvalue=false is for the one caller that must not treat the lvalue as an
-// ordinary expression: replaceRefsInStmt may not swap it for a variable. That
-// would turn a store into a store to a temporary. Everyone else wants the
-// default.
+// includeLvalue=false is for replaceRefsInStmt, which must not swap an lvalue
+// for a variable -- that would turn a store into a store to a temporary.
+// Everyone else wants the default.
 inline void forEachExpr(StmtIR* stmt, const std::function<void(DAGNode*&)>& visit,
                         bool includeLvalue = true) {
   if (!stmt) return;

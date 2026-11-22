@@ -13,18 +13,14 @@ namespace cse {
 
 // ===== The Location model =====
 //
-// Every question the passes ask about memory -- "which names does this
-// statement write?", "may this read have changed across that write?", "is this
-// storage private to the function?" -- used to be answered by a handful of
-// independent walkers, each reducing an lvalue to a bare root-name string
-// (`lvalueRoot`) and each carrying its own copy of the expression-slot list.
-// They drifted: the write-set scanner once missed a declaration initializer,
-// the DCE owned-name test once treated a reference parameter as a local.
+// This module is the single authority for the memory questions the passes ask:
+// which names a statement writes, whether a read changed across a write, and
+// whether storage is private to the function. Answer them here, not with an
+// ad-hoc walker.
 //
-// This module is the single authority for those questions. It answers them in
-// terms of `Location` -- a root name plus how the location is reached within it
-// -- so there is one place to change and one relation (`mayAlias`) to reason
-// about.
+// It answers in terms of `Location` -- a root name plus how the location is
+// reached within it -- so there is one place to change and one relation
+// (`mayAlias`) to reason about.
 
 // How a location is reached within its root.
 enum class AccessKind {
@@ -60,16 +56,13 @@ bool operator==(const Location& a, const Location& b);
 // independent.
 bool mayAlias(const Location& a, const Location& b);
 
-// A set of locations, plus a "may be anything" wildcard. Replaces the old
-// `std::unordered_set<std::string>` whose `"*"` entry meant the same thing.
+// A set of locations plus a "may be anything" wildcard.
 //
-// The wildcard is tested separately from the locations, because callers want
-// two different things from it:
-//   * a *stability* check ("could this read have changed?") treats the wildcard
-//     as reaching everything -- use `anything()` or `aliasesName()`;
+// Callers want two different things from the wildcard:
+//   * a *stability* check ("could this read have changed?") treats it as
+//     reaching everything -- use `anything()` or `aliasesName()`;
 //   * a *by-name* check ("is this exact name written?") must not -- an impure
-//     call does not make `k` written just because it could write something --
-//     use `containsRoot()`.
+//     call does not make `k` written -- use `containsRoot()`.
 class LocationSet {
  public:
   void add(const Location& loc);
@@ -185,14 +178,13 @@ class AliasInfo {
 
   // May the writes in `written` change the value observed by reading `name`?
   //
-  // The mirror of the closure `writtenBy` applies to writes: reading a
-  // reference local observes its referent's storage (`s3 -> r2 -> b` means
-  // reading `s3` observes `b`), so `name` is closed over reference edges before
-  // the comparison. Without this a consumer comparing a raw read name against
-  // the referent-closed write set sees two disjoint roots where the storage is
-  // in fact the same -- and reuses a value across a write that changed it. A
-  // read through a reference whose referent is not a name observes arbitrary
-  // storage, so any write may affect it.
+  // Reading a reference local observes its referent's storage (`s3 -> r2 -> b`
+  // means reading `s3` observes `b`), so `name` is closed over reference edges
+  // before the comparison -- the mirror of `writtenBy`'s closure on writes.
+  // Comparing a raw read name against the referent-closed write set would see
+  // two disjoint roots where the storage is the same, and reuse a value across
+  // a write that changed it. A read through a reference whose referent is not
+  // a name observes arbitrary storage, so any write may affect it.
   bool writeAffectsRead(const LocationSet& written,
                         const std::string& name) const;
 

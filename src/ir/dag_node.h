@@ -6,34 +6,28 @@
 #include "opcode.h"
 
 // Directed Acyclic Graph node — the core of CSE.
-// Each expression is a DAGNode; structurally identical subexpressions
-// share the same node (deduplication at construction time via hash).
+// Each expression is a DAGNode; structurally identical subexpressions share
+// the same node (deduplicated at construction time via hash).
 //
 // ===== The interning protocol =====
 //
-// A node is *interned* when it is placed into IRModule's hash map, so a later
-// request for the same node returns that one instead of a new node. Two rules
-// make interning sound, and IRModule enforces both:
+// A node is *interned* when placed in IRModule's hash map, so a later request
+// for the same node returns that one. Two rules keep this sound:
 //
-//  1. Identity is fixed before the node is interned. Factories write every
-//     semantic field, then call recomputeHash(), and *nothing* writes a
-//     semantic field afterwards. Touching one afterwards leaves `hash`
-//     describing a node that no longer exists -- which is how `-x` and `--x`
-//     once ended up as the same node, and how `(int)x` and `(float)x` did.
+//  1. Identity is fixed before interning: factories write every semantic
+//     field, call recomputeHash(), and nothing writes one afterwards. A later
+//     change would leave `hash` describing a node that no longer exists
+//     (`-x` and `--x` would merge).
 //
 //  2. Identity covers every field that changes what the node denotes or does:
-//     kind, op, name, pure, postfix, the operand list, and (for a constant) the
-//     value and its int/float kind. That list is written once, in the
-//     CSE_DAGNODE_IDENTITY_FIELDS macro below, which both `sameContentAs()` and
-//     `computeHash()` expand -- so the two cannot disagree about what makes two
-//     nodes interchangeable. IRModule::verify() additionally checks the stored
-//     hash against a fresh computeHash() at run time.
+//     kind, op, name, pure, postfix, operands, and a constant's value and
+//     int/float kind. The list lives once in CSE_DAGNODE_IDENTITY_FIELDS,
+//     expanded by both `sameContentAs()` and `computeHash()`.
+//     IRModule::verify() re-checks the stored hash at run time.
 //
-// `numText` and `symbol` are deliberately *not* part of the identity: they are
-// two spellings of the same constant, and codegen renders any constant node as
-// "the value constVal, as `symbol` when one was declared". Keeping them out is
-// what lets createConst() dedupe by value and createSymbolicConst() attach a
-// declared accessor to a value node that already exists.
+// `numText` and `symbol` are deliberately not identity: they are spellings of
+// the same constant. That is what lets createConst() dedupe by value and
+// createSymbolicConst() attach an accessor to an existing value node.
 
 namespace cse {
 
@@ -52,19 +46,18 @@ enum class NodeKind {
 
 // The numeric kind of an expression, as far as the optimizer can prove it.
 //
-// The IR is not a typed IR: a node carries no full C++ type. But a handful of
-// rewrites are only value-preserving when the expression keeps its *numeric
-// kind* -- replacing a floating expression with an integer constant turns
-// x/x followed by t/2 into 1/2 (integer division), and dropping the only
-// floating factor of i * 2.0 turns a double multiply into an integer add.
-// Those defects are all "kind erased", so the kind has to be recorded.
+// The IR carries no full C++ type, but some rewrites are value-preserving only
+// if the *numeric kind* survives: replacing a floating expression with an
+// integer constant turns `x/x` followed by `t/2` into integer division, and
+// dropping the only floating factor of `i * 2.0` turns a double multiply into
+// an integer add.
 //
-// It is *derived* metadata, not identity: two nodes that denote the same value
-// are the same node regardless of how precisely we know their type. It is
-// therefore NOT part of CSE_DAGNODE_IDENTITY_FIELDS, exactly like vecDim.
+// It is derived metadata, not identity (like vecDim): two nodes denoting the
+// same value are the same node however precisely we know their type, so this
+// is not part of CSE_DAGNODE_IDENTITY_FIELDS.
 //
-//   Unknown -- cannot prove either way (template parameter, member, call).
-//              A rewrite that would need the kind must not fire.
+//   Unknown -- cannot prove either way (template parameter, member, call);
+//              a rewrite that needs the kind must not fire.
 //   Int     -- integral (int/unsigned/long/size_t/bool, or a cast to one).
 //   Float   -- floating point (float/double, or a cast to one).
 enum class NumericKind { Unknown, Int, Float };
@@ -157,17 +150,13 @@ struct DAGNode {
 };
 
 // The identity field table: every field that decides whether two nodes denote
-// the same node, listed exactly once. DAGNode::sameContentAs() and
-// DAGNode::computeHash() (ir/ir_module.cpp) both expand this macro, so the
-// compared set and the hashed set are the same set *by construction* -- a field
-// added here is both compared and hashed, and neither function can be updated
-// without the other.
+// the same node, listed once. `sameContentAs()` and `computeHash()` both expand
+// this macro, so the compared and hashed sets stay equal by construction.
 //
-// Each field's own rule lives in its `identityEqual_<field>` /
-// `identityHash_<field>` helper:
-//   * `operands` compares element identity (node ids) and the count;
-//   * `constant` compares a constant's raw bits (so `-0.0` and `+0.0` stay
-//     distinct) and its int/float kind, and is vacuous for a non-constant node.
+// Each field's rule lives in its `identityEqual_<field>` /
+// `identityHash_<field>` helper: `operands` compares element ids and the count;
+// `constant` compares raw bits (`-0.0` != `+0.0`) and the int/float kind, and
+// is vacuous for a non-constant node.
 #define CSE_DAGNODE_IDENTITY_FIELDS(X) \
   X(kind)                              \
   X(op)                                \

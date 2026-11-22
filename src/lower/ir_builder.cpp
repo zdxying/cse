@@ -255,19 +255,15 @@ bool IRBuilder::isPureCallee(const std::string& callee, bool isMemberCall) const
   auto lt = last.find('<');
   if (lt != std::string::npos) last = last.substr(0, lt);
 
-  // The builtin whitelist may only be consulted for a *qualified* free call
-  // (`std::sqrt`, `::fabs`). Two things can go wrong without that restriction:
-  //
-  //   * a member call `obj.sin(...)` carries only the method's bare name here,
-  //     so a user method called `sin`/`max`/`abs` would be treated as a builtin;
-  //   * a *free* call to a user-defined `max(...)` is indistinguishable from
-  //     `std::max` by its bare name -- and `max`/`min`/`abs` are exactly the
-  //     names users define most often. CSE then merges two calls with side
-  //     effects into one (`g_calls` went from 2 to 1 in the fixture).
-  //
-  // A qualified name is safe in the other direction: user code cannot add a
-  // name to `std`, so `std::max` really is the standard one. Free calls to a
-  // *bare* `sqrt`/`max` are pure only when the configured hook says so.
+  // The builtin whitelist applies only to a *qualified* free call (`std::sqrt`,
+  // `::fabs`). Without that restriction:
+  //   * a member call `obj.sin(...)` carries only the method's bare name, so a
+  //     user method called `sin`/`max`/`abs` is treated as a builtin;
+  //   * a free call to a user `max(...)` is indistinguishable from `std::max`
+  //     by bare name, and those are exactly the names users define; CSE then
+  //     merges two calls with side effects into one.
+  // A qualified name is safe: user code cannot add to `std`, so `std::max` is
+  // the standard one. A bare `sqrt`/`max` is pure only when the hook says so.
   const bool qualified = callee.find("::") != std::string::npos;
   if (!isMemberCall && qualified) {
     static const char* kBuiltin[] = {
@@ -324,19 +320,13 @@ void IRBuilder::popScope() {
 
 std::string IRBuilder::declare(const std::string& name) {
   if (_scopes.empty()) pushScope();
-  // Rename when the name is visible in an enclosing scope (shadowing) *or* has
-  // been declared earlier in the function (a popped sibling scope). The DAG
-  // interns variables by name, so two sibling `{ double t; }` blocks would
-  // otherwise share one node; ValueProp's flat defs map then keeps only the
-  // last `t` and applies it to both. `_seenNames` covers both cases.
+  // Rename if the name is visible in an enclosing scope (shadowing), was
+  // declared earlier in the function (a popped sibling scope -- `_seenNames`),
+  // or is read but never declared by the region (`_externallyReferenced`).
   //
-  // `_externallyReferenced` covers the third case, which is not about the
-  // function at all: a name the region never declares but *reads* names storage
-  // that lives outside the region (`double s = t;` where `t` is a global). If
-  // the region then declares its own `t`, the two must not share a node --
-  // variables are interned by name, so without the rename the global read and
-  // the local declaration become the same DAGNode and value propagation inlines
-  // the local's value into the earlier read:
+  // Variables are interned by name, so both cases would otherwise share one
+  // node. Shadowing collapses two sibling `{ double t; }` blocks, and
+  // ValueProp's flat defs map then applies one value to both. An external read:
   //
   //   double t = 5.0;
   //   //@cse
@@ -559,16 +549,10 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
       return assign;
     }
     case StmtKind::ExprStmt: {
-      // Element / member assignment (`a[i] = v;`, `p->f = v;`) is a statement in
-      // its own right: it is a *write* through its lvalue, so no pass may treat
-      // the '=' or the lvalue as a hoistable expression, and it owns two
-      // expressions -- the lvalue, whose index is ordinary arithmetic, and the
-      // value being stored.
-      //
-      // This used to be gated on CSEConfig::lowerVectors, a vector-lowering
-      // switch that has nothing to do with assignment. In the default profile
-      // such a store therefore stayed an opaque BinaryOp('=') inside an
-      // ExprStmt, where every analysis that looks for writes failed to see it.
+      // Element / member assignment (`a[i] = v;`, `p->f = v;`) is a statement
+      // in its own right: it writes through its lvalue, so no pass may treat
+      // the '=' or the lvalue as hoistable, and it owns two expressions -- the
+      // lvalue (with its index arithmetic) and the stored value.
       if (stmt.expr && stmt.expr->kind == ExprKind::BinaryOp &&
           stmt.expr->isAssignment && stmt.expr->lhs &&
           stmt.expr->lhs->kind != ExprKind::Variable) {

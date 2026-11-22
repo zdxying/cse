@@ -231,17 +231,13 @@ inline DAGNode* foldConst(IRModule& mod, DAGNode* node) {
         default: return node;
       }
       // Spelling is createConstTyped()'s job: an empty text makes it re-derive
-      // the literal from the value through formatConst(), which keeps `-0.0`
-      // from collapsing to the integer `0` (i.e. +0.0) and keeps a floating
-      // whole value's decimal point. This local copy used to do its own
-      // formatting and dropped both.
+      // the literal via formatConst(), preserving `-0.0` (not integer `0`) and
+      // a floating value's decimal point.
       //
-      // Non-finite results are *not* folded. There is no C++ literal spelling
-      // for inf or NaN: formatConst() would emit "inf", and the generated file
-      // then fails to compile ('inf' was not declared in this scope). Folding is
-      // an optimization, so leaving `1e308 * 10.0` standing is correct and keeps
-      // the output compilable. (`1e308 * 10.0` in the source still evaluates to
-      // inf at run time, which is what the unoptimized program does too.)
+      // Non-finite results are not folded: C++ has no literal for inf or NaN,
+      // formatConst() would emit "inf", and the generated file would not
+      // compile. Leaving `1e308 * 10.0` standing is correct (it still evaluates
+      // to inf at run time).
       if (!std::isfinite(result)) return node;
       return mod.createConstTyped(result, resultFloat, "");
     }

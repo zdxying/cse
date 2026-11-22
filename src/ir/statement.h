@@ -36,16 +36,14 @@ struct ExprStmtIR : StmtIR {
 
 struct AssignIR : StmtIR {
   AssignIR() : StmtIR(StmtIRKind::Assign) {}
-  // The store target is represented in exactly one of two ways: a bare variable
-  // name (the common case, cheap to compare and rename) or an lvalue expression
-  // (`a[i]`, `p->f`, `(c ? s : s).x`). Exactly one is set -- see
-  // `hasExactlyOneTarget()`.
+  // The store target is either a bare variable name (cheap to compare and
+  // rename) or an lvalue expression (`a[i]`, `p->f`, `(c ? s : s).x`); exactly
+  // one is set (see `hasExactlyOneTarget()`).
   //
-  // The pair is redundant by nature, so every consumer has to ask which form it
-  // is looking at, and a consumer that checks only `targetExpr` silently ignores
-  // every store to a plain variable. The invariant is asserted in
-  // IRModule::verify() rather than assumed, so "both set" (which would make a
-  // pass rewrite one form and leave the other stale) fails loudly.
+  // A consumer that checks only `targetExpr` silently ignores every store to a
+  // plain variable. `IRModule::verify()` asserts the invariant, so "both set"
+  // -- which would let a pass rewrite one form and leave the other stale --
+  // fails loudly.
   std::string target;             // simple variable target (if targetExpr is null)
   DAGNode* targetExpr = nullptr;  // complex lvalue (array/member element)
   DAGNode* value = nullptr;

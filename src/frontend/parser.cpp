@@ -603,16 +603,14 @@ std::unique_ptr<Expr> Parser::parseUnaryImpl() {
     expr->operand = std::move(operand);
     return expr;
   }
-  // `*p` (dereference). The IR already models pointer loads as an
-  // ArrayAccess on the pointer (`p[i]`), so `*p` is lowered to `p[0]` here:
-  // same node kind, same write-set/alias machinery, same code emission. This is
-  // why a pointer-style kernel body (`*p = *q + 1.0;`) used to make the whole
-  // region unparseable.
+  // `*p` (dereference). The IR models pointer loads as an ArrayAccess on the
+  // pointer (`p[i]`), so `*p` lowers to `p[0]`: same node kind, same
+  // write-set/alias machinery, same emission.
   //
-  // Unary `&x` is deliberately *not* accepted: it produces a pointer value, and
-  // the IR has no pointer-typed value to hang it on (see the note on
-  // isReadOnlyRoot in ir_builder.h). Such a region keeps reporting
-  // skipped-unreadable rather than being mis-modeled.
+  // Unary `&x` is refused: it produces a pointer value, and the IR has no
+  // pointer-typed value to hang it on (see isReadOnlyRoot in ir_builder.h).
+  // Such a region keeps reporting skipped-unreadable rather than being
+  // mis-modeled.
   if (check(TokenType::Star)) {
     advance();
     auto operand = parseUnary();
@@ -821,16 +819,13 @@ std::unique_ptr<Expr> Parser::parsePrimary() {
         break;
       }
     }
-    // Handle template arguments in expressions: ns::f<T>(k).
+    // Template arguments in expressions: ns::f<T>(k).
     //
-    // The `<` is ambiguous with the less-than operator: `i < 3` and `f<T>(x)`
-    // both begin `ident <`. Treating every `<` as a template-id and scanning to
-    // the first `>` swallowed unrelated comparisons -- in
-    //   for (int i = 0; i < 3; ++i) { if (a > 1.0) ... }
-    // the scan consumed `i < 3; ++i) { if (a >` as one "template", leaving the
-    // `1.0` where a `;` was expected, so the whole region was dropped. A real
-    // template-id has a well-formed argument list and is followed by `(`, `::`,
-    // `.`, `->` or `[`; anything else is a comparison.
+    // `<` is ambiguous with less-than: `i < 3` and `f<T>(x)` both begin
+    // `ident <`. A real template-id has a well-formed argument list and is
+    // followed by `(`, `::`, `.`, `->` or `[`; anything else is a comparison.
+    // Scanning to the first `>` unconditionally swallowed comparisons and
+    // dropped the whole region.
     if (check(TokenType::Less)) {
       size_t saved = _pos;
       advance();  // consume <
@@ -918,20 +913,13 @@ std::unique_ptr<Stmt> Parser::parseFor() {
 
   auto forStmt = std::make_unique<Stmt>(StmtKind::ForLoop, loc);
 
-  // for init
+  // for init. `looksLikeVarDecl()` matches a declaration whose type is not a
+  // builtin keyword (`size_t i`, `T* p`, `Vector<T,3> v`), as at statement
+  // level; without it `for (size_t i = 0; ...)` parses as an expression and
+  // fails, so the region is passed through.
   //
-  // `looksLikeVarDecl()` is what the statement-level parser already uses to
-  // recognize a declaration whose type is not a builtin keyword (`size_t i`,
-  // `T* p`, `Vector<T,3> v`). Leaving it out here meant `for (size_t i = 0; ...)`
-  // -- the ordinary way to index an array in a numeric kernel -- was parsed as
-  // an expression statement, which then failed, so the whole region was passed
-  // through unoptimized. Same predicate, same result as at statement level.
-  //
-  // `for (;;)` (an empty init) is legal C++ and appears in kernels whose counter
-  // is declared outside the loop; a missing init is represented by a null
-  // forInit, which every consumer already handles (the empty-init branch is
-  // the only way it is null). An empty init used to be reported as a parse
-  // error, which made the whole region unparseable.
+  // An empty init (`for (;;)`) is legal C++ and leaves forInit null, which
+  // every consumer handles.
   if (check(TokenType::Semicolon)) {
     // Consume the `;` that terminates the (empty) init clause; the condition
     // starts after it.

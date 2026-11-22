@@ -148,18 +148,17 @@ class ReassociateVisitor {
       // non-additive parent is still visited through the other branch.
       if (!flattenCapped(node, terms, kMaxReassocTerms)) return node;
 
-      // Reordering an additive chain changes the *evaluation order of its
-      // terms*, and C++ leaves that order unspecified only for side-effect-free
-      // operands. A term with an observable effect (an impure call, a `++`) can
-      // read or write state another term reads, so sorting the chain can change
-      // the result: `state + f() + state` (f writes state) is 1+1+2 with the
-      // source order, but 1+1+1 once both pure reads are sorted ahead of the
-      // call. That is a silent miscompile, and the effect-preservation oracle
-      // cannot see it -- the effect multiset is unchanged, only its position is.
+      // Reordering the terms of an additive chain changes their evaluation
+      // order. C++ leaves that order unspecified only for side-effect-free
+      // operands, so a term with an observable effect (an impure call, a `++`)
+      // can read or write state another term reads. `state + f() + state` with
+      // f writing state is 1+1+2 in source order but 1+1+1 once the pure reads
+      // sort ahead of the call. The effect multiset is unchanged -- only its
+      // position -- so the effect oracle cannot catch it.
       //
-      // Leave such a chain alone. (This is independent of the floating-point
-      // licence that gates the pass: even with reassociation licensed, moving an
-      // effect past a read is a sequencing change, not a rounding change.)
+      // Leave such a chain alone. This is independent of the floating-point
+      // licence: moving an effect past a read is a sequencing change, not a
+      // rounding change.
       bool anyEffect = false;
       for (auto& [sign, term] : terms) {
         if (hasObservableEffect(term)) {
