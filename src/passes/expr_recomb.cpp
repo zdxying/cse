@@ -124,10 +124,10 @@ class ExprRecombineVisitor {
     //
     // Only multiplication is factored. `a / x + b / x` has no generally valid
     // single-operator form: (a+b)/x holds for exact (field) division but NOT
-    // for integer division -- 3/2 + 1/2 == 1, whereas (3+1)/2 == 2 -- and the
-    // IR carries no type information to tell the two apart. Emitting `*` there
-    // (an earlier defect) or even `/` would silently change integer results,
-    // so both operands must be `*` for this pattern to apply.
+    // for integer division -- 3/2 + 1/2 == 1, whereas (3+1)/2 == 2. A known
+    // floating kind does not license it either: regrouping a division is not
+    // bit-exact. Emitting `*` there (an earlier defect) or even `/` would
+    // change results, so both operands must be `*` for this pattern to apply.
     if (isMul(lhs) && isMul(rhs)) {
       DAGNode* la = lhs->operands[0];
       DAGNode* lb = lhs->operands[1];

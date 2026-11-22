@@ -12,7 +12,7 @@ namespace freelb {
 // Reads a production header marked with `// @cse` (e.g. src/lbm/equilibrium.h),
 // instantiates every marked template struct for each supported lattice set,
 // optimizes the method bodies with the generic CSE pipeline and writes a
-// `*.ur.h` fragment containing one partial specialization per lattice set.
+// `*.ur.h` fragment containing the partial specializations for each lattice set.
 //
 // The CLI mirrors the previous tool:
 //   csegen <input.h> <output.h>

@@ -442,9 +442,9 @@ std::unique_ptr<Expr> Parser::parseShift() {
   // adjacency here keeps the template path token-for-token identical to before.
   for (;;) {
     if (!check(TokenType::Less) && !check(TokenType::Greater)) break;
-    // Adjacency is required: `a < <b` (invalid C++ anyway) must not become a
-    // shift, and a shift's two signs are never separated by a comment token
-    // here because the parser sees no comments.
+    // The two signs must be consecutive tokens: in `a < b` the operand sits
+    // between them, so that is a comparison, not a shift. The parser sees no
+    // comment tokens, so a comment cannot split a shift's two signs.
     size_t next = _pos + 1;
     if (next >= _tokens.size() || _tokens[next].type != peek().type) break;
     const bool left = peek().type == TokenType::Less;
@@ -840,9 +840,9 @@ std::unique_ptr<Stmt> Parser::parseFor() {
   //
   // `for (;;)` (an empty init) is legal C++ and appears in kernels whose counter
   // is declared outside the loop; a missing init is represented by a null
-  // forInit, which every consumer already handles (it is null for an
-  // expression-statement init that failed to parse). An empty init used to be
-  // reported as a parse error, which made the whole region unparseable.
+  // forInit, which every consumer already handles (the empty-init branch is
+  // the only way it is null). An empty init used to be reported as a parse
+  // error, which made the whole region unparseable.
   if (check(TokenType::Semicolon)) {
     // Consume the `;` that terminates the (empty) init clause; the condition
     // starts after it.
@@ -1116,7 +1116,7 @@ std::unique_ptr<StructDef> Parser::parseStructDef() {
   return def;
 }
 
-// ===== Using, Namespace, Include =====
+// ===== Using, Namespace =====
 
 std::unique_ptr<UsingDecl> Parser::parseUsingDecl() {
   auto loc = currentLoc();
@@ -1208,9 +1208,9 @@ Parser::ParseResult Parser::parseAll() {
     // not built into the AST. It is *counted*, never silently dropped: a caller
     // that regenerates code from this AST must refuse the region (see
     // ParseResult::directiveCount) instead of emitting it with the guard gone.
-    // The driver already refuses such a region before parsing (CSERegion::
-    // hasDirectives, decided from the same token); this keeps the knowledge
-    // inside the parser for callers that drive it directly.
+    // The driver already refuses such a region before parsing (it checks the
+    // lexer tokens in optimizeRegion); this keeps the knowledge inside the
+    // parser for callers that drive it directly.
     if (check(TokenType::PreprocessorDirective)) {
       ++result.directiveCount;
       advance();

@@ -17,9 +17,9 @@
 // change the value (arithmetic operands). Indices, call arguments, comparisons
 // and assignments keep a plain integer: the value is the same there, and the
 // generated FreeLB headers must stay parseable as numbers (`cell[0]`,
-// `if (i == 0)`). A typedef-named counter (`size_t`) keeps plain integers
-// everywhere, because the emitted region does not declare the typedef; a body
-// that subtracts from such a counter is the remaining gap.
+// `if (i == 0)`). A `size_t` counter is a standard alias the emitted file can
+// name, so it is unrolled with `(size_t)` casts; a non-standard project typedef
+// is refused outright, leaving the loop rolled.
 //
 // The last two functions are controls: a fractional start or bound is not a
 // counted loop, so each must stay a loop.

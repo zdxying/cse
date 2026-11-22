@@ -139,7 +139,7 @@ LD_LIBRARY_PATH="$(cse-config --prefix)/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
 `csegen <input.h> <output.h>` 读取带 `// @cse` 标记的生产头文件，为每个受支持的格子集
 （D2Q5、D2Q9、D3Q7、D3Q15、D3Q19、D3Q27）发射完全展开的特化。输入文件的 basename
-必须是 `moment`、`equilibrium` 或 `force` 之一。未知 `--lattice`、区域内含
+必须是 `moment.h`、`equilibrium.h` 或 `force.h` 之一。未知 `--lattice`、区域内含
 namespace/using 或未建模顶层构造、以及不会发射任何特化的运行都是错误：退出 1 且
 不写输出文件。
 
@@ -236,7 +236,7 @@ helper 经 FreeLB 钩子计价（`getnorm2` → `2d-1` 等），DAG 子表达式
 
 示例结果（before → after）：`basic_cse` 11 → 10、`features` 52 → 51、
 `equilibrium_d3q19` 323 → 84 FLOPs（−74.0%）、`safety_cases` 24 → 21、
-`cost_nested` 478 → 355（保守计数：`const` 形参不视为只读根）、
+`cost_nested` 247 → 355、
 `cost_descending` 35 → 35。
 
 ## 仓库结构

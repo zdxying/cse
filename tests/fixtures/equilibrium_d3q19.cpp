@@ -26,7 +26,7 @@ T operator*(const Vector<T, 3>& a, const Vector<int, 3>& b) {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-// Minimal D3Q19 lattice (mirrors tests/lattice_set.h).
+// Minimal D3Q19 lattice (mirrors FreeLB's src/lbm/lattice_set.h).
 template <typename T>
 struct D3Q19 {
     using FloatType = T;

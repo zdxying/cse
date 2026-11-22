@@ -41,7 +41,7 @@ inline void check(const char* name, double got, double want, double tol = 1e-12)
 // reassociates the arithmetic.
 //
 // Under the conservative profile (`-s`) no pass may reassociate floating point,
-// so an optimized `sf_` must reproduce its `ref_` twin bit for bit -- the 1e-9
+// so an optimized `sf_` must reproduce its `ref_` twin to 1e-12 -- the 1e-9
 // slack there would hide a real (if small) miscompile. run_tests.sh defines
 // CSE_CONSERVATIVE for the `-s` compile so the same source tightens its check.
 #ifdef CSE_CONSERVATIVE

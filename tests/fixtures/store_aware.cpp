@@ -82,9 +82,9 @@ double call_between(double a, double x) {
 //
 // An element or member store writes through the *root* of its lvalue, so it has
 // to count as a write to that whole variable. Both scans used to miss it: the
-// store is not a plain `x = v;` assignment, and in the default configuration it
-// is not structural in the IR either (see IRBuilder), so it arrives as an
-// ExprStmt wrapping an opaque `BinaryOp(=)`.
+// store is not a plain `x = v;` assignment, and it used to arrive as an ExprStmt
+// wrapping an opaque `BinaryOp(=)` in the default profile; it is a structured
+// `AssignIR` in every configuration now.
 
 struct Pair {
   double a;

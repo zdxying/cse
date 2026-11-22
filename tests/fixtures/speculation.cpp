@@ -14,7 +14,7 @@
 // optimized value against the untouched one. The k = 0 input is the one that
 // used to crash; it is in the edge-value stream the driver sweeps.
 
-// `spec_div_ternary`: the guarded operand is a division by the condition.
+// `sf_div_ternary`: the guarded operand is a division by the condition.
 //@cse
 int sf_div_ternary(int k) {
     int x = k ? (10 / k) : 0;
@@ -27,7 +27,7 @@ int ref_div_ternary(int k) {
     return x + y;
 }
 
-// `spec_div_and`: the same shape through a short-circuit `&&`. `k && (10/k)` is
+// `sf_div_and`: the same shape through a short-circuit `&&`. `k && (10/k)` is
 // 1 when k > 0 (both operands non-zero) and 0 when k == 0, without evaluating
 // the division.
 //@cse
@@ -42,7 +42,7 @@ int ref_div_and(int k) {
     return x + y;
 }
 
-// `spec_float_div`: floating division does not trap, but hoisting it is still a
+// `sf_float_div`: floating division does not trap, but hoisting it is still a
 // change of *when* the operation happens -- keep the control case so the fix is
 // not implemented by disabling extraction wholesale.
 //@cse
@@ -57,7 +57,7 @@ double ref_float_div(double a, int k) {
     return x + y;
 }
 
-// `spec_pure_arm`: the guarded operand is an ordinary product. Hoisting it is
+// `sf_pure_arm`: the guarded operand is an ordinary product. Hoisting it is
 // value-preserving, so CSE may still extract it -- this is the control that
 // keeps the fix from being "never extract out of a conditional".
 //@cse

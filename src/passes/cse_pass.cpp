@@ -57,7 +57,7 @@ static void collectNodesFromStmt(StmtIR* stmt,
       break;
     }
     // These kinds own no nested statements. Listed explicitly so a new
-    // StmtIRKind is a compile error here rather than a silent skip.
+    // StmtIRKind warns here rather than being silently skipped.
     case StmtIRKind::ExprStmt:
     case StmtIRKind::Assign:
     case StmtIRKind::VarDecl:
@@ -432,8 +432,8 @@ void CSEPass::run(IRModule& module) {
       for (DAGNode* node : targetNonLeaf) nodeToStmts[node].push_back(insertPos);
 
       // Moving a guarded subtree into its own initializer preserves the guard
-      // for its arms; the only node whose guarded status changes is the
-      // extracted root, and only when it was itself guarded.
+      // for its arms; only the arms stay guarded, so the set is recomputed
+      // whenever the extracted root was itself guarded.
       if (guardedNodes.count(target)) rebuildGuarded();
 
       changed = true;

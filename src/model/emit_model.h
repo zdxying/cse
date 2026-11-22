@@ -6,7 +6,7 @@
 namespace cse {
 
 // Neutral description of the declarations the backend prints. Carries no
-// frontend or IR types, so codegen depends on neither layer.
+// frontend or IR types, so this model is a leaf any layer may include.
 struct EmitTemplateParam {
   bool isType = false;
   std::string paramName;

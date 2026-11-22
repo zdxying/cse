@@ -8,7 +8,7 @@
 // ran. The value was still correct, so every numeric oracle passed.
 //
 // This fixture exists to be judged by a *shape*: run_tests.sh asserts the
-// emitted body has collapsed to `return a + a;` with no residue declarations.
+// emitted body has no `double v` residue and a second run changes nothing.
 // A value check cannot see the difference between "fully inlined" and "stopped
 // halfway", which is precisely why the defect survived.
 //

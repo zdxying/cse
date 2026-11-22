@@ -35,9 +35,9 @@ double ref_sizet_loop(double* a) {
 
 // Two regions: the first is a static inline function (the frontends that skipped
 // it reported "unmodeled top-level construct"). The second is a plain function
-// so the fixture has at least one region that was always optimized -- run_tests.sh
-// greps the whole file for `_cse_` anyway; this one keeps the optimized count
-// above zero even if the modifier handling regresses to a skip.
+// so the fixture has at least one region that was always optimized -- the
+// coverage check requires all 14 regions optimized, and this one is optimized
+// regardless of how the modifier handling behaves.
 //@cse
 static inline double sf_static_inline(double a) {
   double p = a * a;

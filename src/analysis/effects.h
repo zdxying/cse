@@ -43,7 +43,7 @@ EffectSignature effectSignature(StmtIR* body);
 // a reassociation of `state + f() + state` could compile into
 // `state + state + f()` with `f` writing `state` (see tests/fixtures/
 // effect_order.cpp). A pass that reorders observable effects must declare it,
-// the way it declares mayDuplicateEffects.
+// the way it declares `preservesEffects() == false`.
 //
 // The order is the IR's evaluation order: statements in sequence, an
 // expression's operands left to right (the builder builds them in a fixed
@@ -51,10 +51,10 @@ EffectSignature effectSignature(StmtIR* body);
 std::vector<std::string> effectSequence(StmtIR* body);
 
 // Compare two ordered effect sequences and describe any violation, or return ""
-// when `after` keeps the same effects in the same relative order. `mayDuplicate`
-// allows each effect of `before` to appear more often in `after` (loop
-// unrolling), but the *first* occurrence of each atom must stay in order, so
-// unrolling `f(); g();` inside a loop still reads f-before-g in every iteration.
+// when every effect of `before` has an in-order occurrence in `after`.
+// `mayDuplicate` is ignored: duplicate occurrences are always allowed, but the
+// *first* occurrence of each atom must stay in order, so unrolling `f(); g();`
+// inside a loop still reads f-before-g in every iteration.
 std::string effectOrderViolation(const std::vector<std::string>& before,
                                  const std::vector<std::string>& after,
                                  bool mayDuplicate);

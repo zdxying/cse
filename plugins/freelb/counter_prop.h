@@ -9,7 +9,7 @@ namespace cse {
 
 // Propagates straight-line constant counters (e.g. `unsigned int i{}; ... ++i;`)
 // so their uses become constants (`tensor[i]` -> `tensor[0]`, `tensor[1]`, ...),
-// and folds `if` statements whose condition is a compile-time constant. Runs
+// and folds plain `if` statements whose condition is a compile-time constant. Runs
 // after loop unrolling.
 //
 // An optional `vectorLocalName` hook maps a lowered vector local and a now

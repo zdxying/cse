@@ -196,7 +196,7 @@ void IRBuilder::prescanExpr(const Expr& expr) {
       _sourceNames.insert(expr.name);
       break;
     case ExprKind::BinaryOp: {
-      // Assignment (or, conservatively, an equality comparison) to an lvalue.
+      // Assignment to an lvalue.
       if (expr.op == '=' && expr.lhs) {
         std::string r = rootName(*expr.lhs);
         if (!r.empty()) _written.insert(r);

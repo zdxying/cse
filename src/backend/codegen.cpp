@@ -396,7 +396,7 @@ std::string CodeGen::emitExpr(DAGNode* node) {
       // A subscript has to be an integral expression, and `1.0` is not one.
       // A constant's text is its *source spelling* and is deliberately not part
       // of its identity (see dag_node.h), so one node can be reached both from
-      // an arithmetic operand (`1.0 * x`) and from an index slot (`feq[1]`).
+      // an arithmetic operand (`1.0 * x`) and from an index slot (`feq[1.0]`).
       // Emitting the spelling blindly produced `feq[1.0]`, which does not
       // compile; an integral constant is written as an integer here.
       DAGNode* idx = node->operands[1];

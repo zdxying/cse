@@ -99,8 +99,8 @@ fractional start (`2.5`), or an expression that cannot be folded exactly
 (`9.0 / 2`, a non-integral cast) is rejected instead of being truncated. `1e16`
 is finite but exceeds the enumeration cap (`kMaxEnum`) and is also unresolved. An
 overflowing trip count (`hi - lo` beyond `long long`) is rejected too. Every
-rejected extent charges the body once per enclosing execution and increments
-`unknownLoops`.
+rejected extent increments `unknownLoops` and charges the body a one-iteration
+lower bound (the enclosing loop counts are not applied).
 
 `execCount` returns the number of executions of the current loop context:
 
@@ -147,7 +147,7 @@ The model reads all project semantics from optional hooks in
 * `callCost`: `getnorm2 → 2d-1`, `getnorm → 2d`, `getsum → max(0, d-1)`,
   `dot → 2d-1`, `latset::*`/`lattice::*`/`clear`/`get*` → 0, builtin scalar math
   (`sqrt`, `pow`, …) → 1, otherwise `-1`. Here `d` is the larger of the lattice
-  dimension and the argument lane counts. Vector-valued
+  dimension and the argument lane counts. Vector-reduction
   `getnorm*`/`dot`/`getsum` need `d > 0` (from a lattice dimension or a numeric
   `Vector<..., N>`); with no lane information they are unmodeled (`-1`).
 * `binaryOpCost`: `*` is a dot product (`2d-1`, scalar result) when both operands

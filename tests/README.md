@@ -71,7 +71,7 @@
 | `ref_rebind` | 引用的 referent 被内联进绑定（`double& r = 0.5`，不合法）、经引用的读跨 referent 写被复用 | 孪生差分 | — |
 | `store_aware` | 跨语句重写不得越过 store（CSE/ValueProp） | `verify_store_aware` (+`_safe`) | `-s` |
 | `ref_alias` | `const T&` 参数与 `const T*` 一样可别名 | `verify_ref_alias` | `-s` |
-| `ref_typedef_alias` | 区域外 `using RealRef=double&;` / `RealPtr=double*;` 隐藏的别名；CSE/ValueProp/LICM/LoopUnroll/DCE 不得跨写复用、内联或删写 | `verify_alias_classes` | `-s` |
+| `ref_typedef_alias` | 区域外 `using RealRef=double&;` / `RealPtr=double*;` 隐藏的别名；CSE/ValueProp/LICM/LoopUnroll/DCE 不得跨写复用、内联或删写 | `verify_alias_classes` | — |
 | `recombine` | `-r` 的乘法因子分解 / 除法不得合并 / cast 身份 | `verify_recombine` | `-r` |
 | `pp_directives` | 预处理指令不得被丢弃（`#if 0` 体复活）；注释/字符串里的 `#` 不是指令 | `verify_pp_directives` + 形状检查 | — |
 | `long_chain` | 60 级定义链：pass 必须收敛到不动点，不得受固定轮数限制 | `verify_long_chain` + 形状检查（残留声明数、二次运行不变） | — |
@@ -93,9 +93,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 - **扫描 oracle**（5 个）：遍历 `tests/fixtures/*.cpp`，逐区域判结构性质，不依赖具体缺陷。
   幂等 oracle 跑 conservative、aggressive、aggressive+recombine 三档；效果保持与 IR 不变量
   跑 aggressive 的 recombine=false/true；pass 契约跑 aggressive+recombine；round-trip 不跑
-  pass，profile 无关。每个 oracle 还断言非空与跳过上限（floor/cap：round-trip 271/11、
+  pass，profile 无关。四个 oracle 还断言跳过上限（pass 契约只查非空；floor/cap：round-trip 271/11、
   ir-idempotence 780/33、effect-preservation 260/11、ir-invariants 260/11；当前实测
-  295/11、852/33、284/11、284/11），全跳过或空输入都会失败。
+  301/11、870/33、290/11、290/11），全跳过或空输入都会失败。
 - **库级**：`verify_config`（`CSEConfig` 契约，CLI 够不到的开关）、`verify_builder_guards`
   （空语句槽位的 builder 守卫，parser 保证不可达）、`verify_counter_prop`（`CounterPropPass`
   的嵌套作用域 copy-in 种子、幂等与效果保持：CLI 不注入该 Pass，故直接驱动它；判别循环自写计数器
@@ -177,7 +177,7 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
    CleanupPass 链及 `-s` 保守性、嵌套清理、链式效果保序、`break`/`continue` 保留、
    循环计数器逃逸、限定名纯度白名单、`<`/`>` 解析后仍优化、预处理指令保真、
    长链收敛（残留声明数为 0 且二次运行输出不变）、效果保序、重命名后 kind 仍在。
-3. 深度与错误隔离：表达式/语句嵌套上限（一元、赋值链、嵌套块、无花括号 if，以及 60k 项
+3. 深度与错误隔离：表达式嵌套上限（5000 层括号与 60k 项
    平坦二元链；超限区域透传、`CSE-PARSE-DEPTH`、退出 3）；
    `error containment`：一个区域失败不得拖垮整文件（退出 2），全部失败退出 3 且仍产出。
 4. 数值校验器（default + `-s` + `-r`），含预处理指令区域的双档验证。
@@ -187,7 +187,7 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
    if 条件守卫、循环计数器 kind、lattice 解析与 csegen fail-fast。
 6. 扫描 oracle：round-trip / 幂等 / 效果保持 / pass 契约 / IR 不变量（含 `bin/cse --verify`）；
    幂等跑三档，效果保持/IR 不变量跑 aggressive 的两种 recombine 设置，pass 契约跑
-   aggressive+recombine；每个 oracle 都有非空与跳过上限。
+   aggressive+recombine；四个 oracle 有跳过上限（pass 契约只查非空）。
 7. 词法普查、区域覆盖上报、outcome 契约、marker 鲁棒性、token 边界、孪生差分；
    孪生/模糊框架断言每个 `ref_` 函数体与输入逐字节相同，避免比较两个都被优化的函数。
 8. 生成式差分模糊（`-s`，种子默认 1..32）：按种子生成程序 → 优化 → 编译 → 孪生逐位比对，
@@ -206,7 +206,7 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 `lattice_resolve.o`、`ur_emit.o`，且 `bin/libcse_freelb.a` 单独包含它们；随后
 `make install DESTDIR=$WORK/prefix`，用安装后的 `cse-config` 取编译/链接参数并运行
 一个 smoke：只包含 `cse.h`，定义第三方自定义 pass、经 `PipelineBuilder` 注入，并由
-`driver::optimizeRegion` 运行。`cse.pc` 与 `cse-config` 的版本一致时才算通过。`verify_counter_prop` 链接插件库 + 核心库；其它库级
+`driver::optimizeRegion` 运行。`cse.pc` 与 `cse-config` 的版本一致时才算通过。`verify_counter_prop`、`verify_lattice_resolve`、`verify_csegen` 链接插件库 + 核心库；其它库级
 verifier 只链接核心库。插件库与插件头文件不安装。
 
 ## 约定

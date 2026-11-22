@@ -1,9 +1,9 @@
 // Value oracle for the descending / stepped loop-cost fixture.
 //
-// `cost_descending.cpp` is pinned only by a FLOP count. Its three loops have
-// resolved bounds -- a descending `i >= 0` (9 iterations, inclusive), a stepped
-// `j > 0; j -= 2` (j = 6,4,2) and a runtime `k < n` -- and the cost model's
-// whole job is to count them right. A miscount is invisible in the emitted shape
+// `cost_descending.cpp` is pinned only by a FLOP count. Its three loops exercise
+// bound resolution -- a descending `i >= 0` (9 iterations, inclusive), a stepped
+// `j > 0; j -= 2` (j = 6,4,2) and a runtime `k < n` (flagged unknown) -- which
+// is the cost model's whole job. A miscount is invisible in the emitted shape
 // (the loops survive verbatim) but wrong in the estimate the cost model reports.
 // This verifier recomputes the value with a plain reference loop and compares, so
 // a future pass that starts rewriting (or collapsing) these loops is caught.

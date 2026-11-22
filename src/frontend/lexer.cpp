@@ -220,7 +220,7 @@ std::vector<Token> Lexer::tokenize(bool keepComments, bool tolerant) {
         break;
       case '#':
         // A preprocessing directive. Emitted as one token (text = the whole
-        // line, `#` through the newline) instead of being skipped: a silently
+        // line, `#` up to the newline) instead of being skipped: a silently
         // dropped directive is how `#if 0` bodies came back to life. The
         // frontend cannot model directives, so the consumer decides what to do
         // with the knowledge -- and it now has it.

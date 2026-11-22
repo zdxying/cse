@@ -2,7 +2,7 @@
 // the source. Every case is recomputed here in the unoptimized formulation.
 //
 // Compile against the default-profile output by default, or against another
-// generated header via -DCSE_INPUT='"<name>"' (run_tests.sh uses this for -s).
+// generated header via -DCSE_INPUT='"<name>"'; run_tests.sh picks -s via -I.
 #include <cmath>
 #include <cstdio>
 

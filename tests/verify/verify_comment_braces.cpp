@@ -2,9 +2,9 @@
 // and optimized, not truncated and skipped.
 //
 // The values are the source's values either way; what the FLOP pin in
-// run_tests.sh and the `x + x` shape below catch is that the region was
-// recognized at all. Before the fix the extractor cut the region off at the
-// comment's `}` and the fragment failed to parse.
+// run_tests.sh catches is that the region was recognized at all. Before the fix
+// the extractor cut the region off at the comment's `}` and the fragment failed
+// to parse.
 #include <cmath>
 #include <cstdio>
 

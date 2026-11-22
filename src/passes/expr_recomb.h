@@ -15,9 +15,9 @@ namespace cse {
 //
 // Two deliberate restrictions:
 //
-//  * Division is never factored. The IR carries no type information, so
-//    `a / x + b / x` cannot become `(a+b)/x` without silently changing integer
-//    results (3/2 + 1/2 == 1, but (3+1)/2 == 2). It is left untouched.
+//  * Division is never factored. `a / x + b / x` cannot become `(a+b)/x`
+//    without silently changing integer results (3/2 + 1/2 == 1, but
+//    (3+1)/2 == 2), even where the numeric kind is known. It is left untouched.
 //  * The matched factor must be pure. The rewrite collapses two textual
 //    occurrences into one, so a side-effecting call or a load from a writable
 //    location must never become a shared factor.

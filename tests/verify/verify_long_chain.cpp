@@ -1,6 +1,6 @@
 // Pins that the passes converge instead of stopping at a hand-picked round cap.
 //
-// Three passes used to iterate a fixed number of times rather than until a
+// Four passes used to iterate a fixed number of times rather than until a
 // fixpoint:
 //
 //   * ValueProp   `for (int iter = 0; iter < 5; ++iter)`   -- one chain link per

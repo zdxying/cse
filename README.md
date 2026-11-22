@@ -155,7 +155,7 @@ and the exit status is 1. Otherwise: 0 all regions readable, 2 some unreadable
 `csegen <input.h> <output.h>` reads a `// @cse`-marked production header and
 emits fully unrolled specializations for every supported lattice set
 (D2Q5, D2Q9, D3Q7, D3Q15, D3Q19, D3Q27). The input basename must be one of
-`moment`, `equilibrium` or `force`. An unknown `--lattice`, a region holding a
+`moment.h`, `equilibrium.h` or `force.h`. An unknown `--lattice`, a region holding a
 namespace/using declaration or an unmodeled top-level construct, and a run that
 would emit zero specializations are errors: exit 1 and no output file.
 
@@ -284,8 +284,8 @@ lower bound. See `docs/cost_model_redesign.md`.
 
 Sample results (before → after): `basic_cse` 11 → 10, `features` 52 → 51,
 `equilibrium_d3q19` 323 → 84 FLOPs (−74.0%), `safety_cases` 24 → 21,
-`cost_nested` 478 → 355 (conservative: `const` parameters are not read-only
-roots), `cost_descending` 35 → 35.
+`cost_nested` 247 → 355,
+`cost_descending` 35 → 35.
 
 ## Repository layout
 

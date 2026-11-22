@@ -72,7 +72,7 @@ void scanTypeFacts(const std::string& source, CSEConfig& config) {
     return s;
   };
 
-  // Only declarations at namespace/global scope are facts. A function-local
+  // Only declarations at file (global) scope are facts. A function-local
   // `using`, a class member or a template parameter does not describe another
   // scope; a conditional group may not be compiled at all.
   int braceDepth = 0;

@@ -181,7 +181,7 @@ void renameLocal(IRModule& mod, StmtIR* stmt, const std::string& from,
       break;
     }
     // A rename touches declarations and assignment targets only; these kinds
-    // own neither. Listed so a new kind is a compile error here.
+    // own neither. Listed so a new kind warns here.
     case StmtIRKind::ExprStmt:
     case StmtIRKind::Return:
       break;
@@ -461,14 +461,14 @@ bool isPlainDecimalInteger(const std::string& text) {
   return true;
 }
 
-// Is the declaration's type spelled entirely with fundamental-type keywords?
+// Is the declaration's type one that can be named in an emitted cast?
 //
-// Only such a type can be named in an emitted cast. A typedef (`size_t`, a
-// project alias) is declared outside the region, and region extraction drops
-// the include/using that declares it -- `(size_t)0` in the output would then
-// name a type the emitted region does not declare. `size_t` counters keep the
-// plain integer constants they got before (their values are the same; a body
-// that subtracts from them is the residual risk, see the fixture notes).
+// A project typedef (`u32`) is declared outside the region, and region
+// extraction drops the include/using that declares it -- `(u32)0` in the output
+// would then name a type the emitted region does not declare. Standard scalar
+// typedefs (`size_t`, `uint32_t`) are the exception: their spelling is
+// available wherever the source used it, so they may appear in a cast and keep
+// their wrapped arithmetic in kind-sensitive slots (see the fixture notes).
 bool isFundamentalType(const std::string& type) {
   // Standard scalar typedefs whose spelling is available wherever the source
   // used it; a project typedef (`u32`) is not, and is rejected below.
@@ -525,8 +525,8 @@ bool isUnsignedCounterType(const std::string& type) {
 // `unsigned` counter wraps (`i - 5` is huge, not -5), and a `float` counter
 // keeps float precision, so an `int` literal is wrong there too. A cast to the
 // declared type reproduces the prvalue a read of the counter denotes. `int`
-// needs no cast, `auto` was checked above to denote an `int`, and a typedef
-// keeps the plain constant because its name cannot be emitted safely.
+// needs no cast, `auto` was checked above to denote an `int`, and a spelling
+// that cannot be emitted safely (a project typedef) keeps the plain constant.
 DAGNode* counterValue(IRModule& mod, const std::string& type, int value) {
   DAGNode* literal = mod.createConst(value, std::to_string(value));
   if (type.empty() || type == "int" || type == "auto" ||
@@ -723,9 +723,9 @@ bool matchCountedLoop(ForLoopIR* f, int maxUnroll, std::string& var,
   // given the initializer's rounded value as an `int`.
   const std::string type = counterTypeName(d->type);
   if (type.empty()) return false;
-  // Only a provable signed integral or floating counter is unrolled. `bool`
-  // (no `++` in C++17), unsigned/`size_t` (wraparound), `char` (implementation
-  // signedness) and typedefs whose spelling cannot be emitted are refused.
+  // Only a provable integral or floating counter is unrolled. `bool` (no `++`
+  // in C++17), `char` (implementation signedness) and project typedefs whose
+  // spelling cannot be emitted are refused; unsigned counters are supported.
   auto hasWord = [&type](const char* word) {
     std::string cur;
     for (size_t i = 0; i <= type.size(); ++i) {

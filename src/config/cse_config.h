@@ -26,7 +26,7 @@ struct CSEConfig {
   std::function<bool(const Token&)> tokenFilter = nullptr;
 
   // If true, desugar Type{expr} to just expr (CSE-friendly).
-  // If false, preserve as a constructor/cast expression.
+  // If false, brace initialization does not parse; the region is skipped.
   bool simplifyBraceInit = true;
 
   // ---- Semantics / safety ------------------------------------------------
@@ -44,8 +44,8 @@ struct CSEConfig {
   // Only meaningful when assumeNumericAssociative is true.
   bool allowFpReassoc = false;
 
-  // Allow the "field" identities that hold only when no operand is a
-  // floating-point special value:
+  // Allow the special-value identities (`x / x`, `0 / x`, `x - x`, `x * 0`) and
+  // the signed-zero ones (`x + 0 -> x`, `0 - x -> -x`):
   //   x / x -> 1   and   0 / x -> 0    (both need x != 0)
   //   x - x -> 0   and   x * 0 -> 0    (both need x finite, i.e. not inf/NaN)
   // Commutativity and associativity do not imply these: they additionally
@@ -76,12 +76,12 @@ struct CSEConfig {
   std::unordered_set<std::string> valueTypeNames;
 
   // Assume an operand whose numeric kind cannot be proven (a load, a call, a
-  // template-dependent member) is floating. Only the zero identities read it:
-  // `x * 0`, `x - x` and `0 / x` replace the whole expression with a constant,
-  // and that constant has to carry the expression's kind -- emitting an integer
-  // `0` for a double product turns an enclosing `/ 4` into integer division.
-  // When the kind is unprovable and this is false the identity is skipped, which
-  // keeps the result correct but leaves the expression in place.
+  // template-dependent member) is floating. It is read wherever a constant's
+  // kind decides a rewrite: the constant-replacing identities (`x * 0`,
+  // `x - x`, `0 / x`, `x / x`) and dropping a constant (`x * 1`, `x / 1`,
+  // `x + 0`, `x - 0`). The result must keep the expression's kind -- an
+  // integer `0` for a double product turns an enclosing `/ 4` into integer
+  // division; when the kind cannot be proven the rewrite is skipped.
   //
   // Off by default: a generic C++ caller may feed integer arithmetic, where
   // `(0 * x + 2) / 4` is 0 and must not become 0.5. A project whose fields are
@@ -90,8 +90,8 @@ struct CSEConfig {
   bool assumeFloatOperands = false;
 
   // Predicate deciding whether a function call is pure (no side effects, result
-  // depends only on arguments). Unknown calls are treated as impure. A built-in
-  // set of math functions is always considered pure.
+  // depends only on arguments). Unknown calls are treated as impure. The built-in
+  // math set applies only to a qualified free call (`std::sqrt`), not a bare name.
   std::function<bool(const std::string&)> isPureFunction = nullptr;
 
   // ---- Project-specific hooks --------------------------------------------
@@ -119,7 +119,7 @@ struct CSEConfig {
       nullptr;
 
   // Values for non-type template parameters or other compile-time names of a
-  // project type (e.g. a template size parameter). Folded to constants.
+  // project type (e.g. a template size parameter). Folded only by vector lowering.
   std::unordered_map<std::string, double> constBindings;
 
   // ---- Cost model hooks ---------------------------------------------------

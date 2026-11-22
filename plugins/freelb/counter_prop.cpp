@@ -233,7 +233,7 @@ void recurseNested(StmtIR* s, const Ctx& ctx, const ConstMap& known) {
       break;
     }
     // These kinds introduce no nested scope. Listed explicitly so a new
-    // StmtIRKind is a compile error here rather than a silent skip.
+    // StmtIRKind warns here rather than being silently skipped.
     case StmtIRKind::ExprStmt:
     case StmtIRKind::Assign:
     case StmtIRKind::VarDecl:

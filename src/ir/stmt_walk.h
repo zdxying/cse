@@ -41,7 +41,7 @@ inline bool isLoopControl(const StmtIR* s, std::string* which = nullptr) {
 // a rewriting pass can assign to it; a pass that only reads can ignore that.
 //
 // includeLvalue=false is for the one caller that must not treat the lvalue as an
-// ordinary expression: CSEPass may not swap it for a variable, because that
+// ordinary expression: replaceRefsInStmt may not swap it for a variable. That
 // would turn a store into a store to a temporary. Everyone else wants the
 // default.
 inline void forEachExpr(StmtIR* stmt, const std::function<void(DAGNode*&)>& visit,
@@ -104,8 +104,8 @@ inline void forEachExprDeep(StmtIR* stmt,
     }
     // These kinds own no nested statements (their own slots were already
     // visited by forEachExpr above). Listed explicitly so that a new
-    // StmtIRKind -- and with it a new place a slot can hide -- is a compile
-    // error here rather than a silently missed traversal.
+    // StmtIRKind -- and with it a new place a slot can hide -- produces a
+    // compiler warning here rather than a silently missed traversal.
     case StmtIRKind::ExprStmt:
     case StmtIRKind::Assign:
     case StmtIRKind::VarDecl:

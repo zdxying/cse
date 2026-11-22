@@ -23,7 +23,8 @@
 // post-algebra pass by the FreeLB emitter, not by `createDefault`, so this
 // verifier drives `CounterPropPass` directly (vectorLocalName = nullptr).
 //
-// Build: g++ -std=c++17 -O2 -Isrc tests/verify/verify_counter_prop.cpp bin/libcse.a
+// Build: g++ -std=c++17 -O2 -Isrc -Iplugins/freelb \
+//   tests/verify/verify_counter_prop.cpp bin/libcse_freelb.a bin/libcse.a
 #include <cstdio>
 #include <string>
 #include <vector>

@@ -25,8 +25,8 @@ int main() {
   check("self_div", sf_self_div(2.0), ref_self_div(2.0));
   check("self_div_chain", sf_self_div_chain(2.0), ref_self_div_chain(2.0));
 
-  // Under -r the unsigned case must not be factored; the value check also
-  // covers the default profile, where nothing is factored.
+  // The unsigned case must not be factored; run_tests.sh pins that shape under
+  // `-s -r`. These values cover default and -s, where nothing is factored.
   check("recomb_unsigned", sf_recomb_unsigned(1.0, 4294967295u),
         ref_recomb_unsigned(1.0, 4294967295u));
 

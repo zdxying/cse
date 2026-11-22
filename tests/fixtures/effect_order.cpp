@@ -16,8 +16,8 @@
 // the effect-preservation oracle sees nothing; only the value changes.
 //
 // Every `sf_` here is an optimized twin of the `ref_` with the same bodies. The
-// shape check in run_tests.sh additionally asserts the call was not moved ahead
-// of a read, because for the *ordering* half a value check needs a global whose
+// shape check in run_tests.sh additionally asserts no pure read was moved ahead
+// of the call, because for the *ordering* half a value check needs a global whose
 // initializer the fixture can control -- which is what this file does.
 
 // `state` is a mutable global so that reordering is observable. The optimizer

@@ -23,7 +23,7 @@ namespace {
 // parameters plus local declarations.
 //
 // Dropping a store to one of these can only throw away work nothing can observe.
-// A store to any *other* name cannot be judged that way -- the region never
+// A store to a *global* cannot be judged that way -- the region never
 // declares it, so it names storage that outlives the call, and the write is
 // still visible after the function returns:
 //
@@ -82,8 +82,8 @@ void collectDeclared(const StmtIR* stmt, std::unordered_set<std::string>& out) {
       return;
     }
     // These kinds declare nothing. Listed rather than defaulted so that a new
-    // StmtIRKind is a compile error here instead of silently doing nothing (see
-    // the note on StmtIRKind in statement.h).
+    // StmtIRKind produces a compiler warning here instead of silently doing
+    // nothing.
     case StmtIRKind::ExprStmt:
     case StmtIRKind::Assign:
     case StmtIRKind::Return:
@@ -159,7 +159,7 @@ bool pruneNested(StmtIR* s,
       return changed;
     }
     // These kinds introduce no nested scope. Listed explicitly so a new
-    // StmtIRKind is a compile error here rather than a silently missed scope.
+    // StmtIRKind warns here rather than silently missing a scope.
     case StmtIRKind::ExprStmt:
     case StmtIRKind::Assign:
     case StmtIRKind::VarDecl:

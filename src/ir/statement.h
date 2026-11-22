@@ -68,9 +68,9 @@ struct VarDeclIR : StmtIR {
   VarDeclIR() : StmtIR(StmtIRKind::VarDecl) {}
   std::string type;
   std::string name;
-  // Array-declarator bounds ("[8]"), or empty for a scalar. The codegen spells
-  // `type + " " + name + arrayBounds` (C declarator order); classifyDeclaredType
-  // reads the `[` out of `type` to classify the storage as an array root.
+  // Array-declarator bounds ("[8]"), or empty for a scalar. The codegen strips
+  // the bounds off `type` and spells `base + " " + name + arrayBounds` (C
+  // declarator order); classifyDeclaredType reads the `[` in `type` as an array root.
   std::string arrayBounds;
   DAGNode* init = nullptr;
   // How this declared name relates to storage, resolved by the builder from the

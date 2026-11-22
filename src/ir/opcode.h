@@ -30,8 +30,8 @@ enum class OpCode : int {
 // The C++ spelling of an operator, for code emission. Empty for None.
 std::string opSpelling(OpCode op);
 
-// Binary-operator precedence, higher binds tighter. A non-binary code is 0, so
-// an unknown operator has its operands parenthesized rather than regrouped.
+// Operator precedence, higher binds tighter; Assign and Ternary are included.
+// A code with no level here is 0, so callers parenthesize rather than regroup.
 int opPrecedence(OpCode op);
 
 // Translate the frontend's character encoding into an OpCode. The same

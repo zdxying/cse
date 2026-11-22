@@ -79,8 +79,8 @@ DAGNode* propExpr(DAGNode* e, IRModule& mod,
 // Only `VarDecl` initializers qualify. Plain assignments are deliberately left
 // out: `toRemove` can only drop declarations, so inlining an assignment would
 // leave the assignment behind while its uses were rewritten anyway -- and the
-// assignment target is by definition a written name, so it can never satisfy
-// `initDepsStable` either.
+// assignment target is by definition a written name, so the `blocked` test
+// already rejects it.
 //
 // A name that is the referent of a reference declaration (`T& r = name;`) is
 // also left out: substituting its value into the binding would produce an
@@ -220,7 +220,7 @@ void ValuePropPass::run(IRModule& module) {
 
   // The written *names*, for the by-name "must not inline" test. A wildcard
   // (an impure call) names no particular root; it is handled by
-  // initDepsStable's `anything()` check instead.
+  // `writeAffectsRead`'s wildcard match instead.
   std::unordered_set<std::string> reassignedNames;
   for (const auto& l : reassigned.items()) reassignedNames.insert(l.root);
 

@@ -11,7 +11,7 @@
 
 #include <cmath>
 
-// Supplied by the verifier: counts calls, so a merged pair is visible.
+// The verifier resets and reads this counter, so a merged pair is visible.
 int purity_calls = 0;
 
 // The user's own `max`. It is not std::max and it has a side effect.

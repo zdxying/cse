@@ -62,7 +62,7 @@ struct OptimizeResult {
   RegionOutcome outcome = RegionOutcome::Optimized;
   // Human-readable explanation for the two skip outcomes; empty otherwise.
   std::string skipReason;
-  // Invariant violations found by --verify (one string per offending pass,
+  // Invariant violations found by --verify (one string per violation, each
   // prefixed with the function it happened in). Empty unless verify is on.
   std::vector<std::string> violations;
 };

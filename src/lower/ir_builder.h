@@ -13,12 +13,12 @@ namespace cse {
 
 // AST → IR transformation.
 // Converts frontend AST (Expr/Stmt) into DAG-based IR (DAGNode/StmtIR).
-// This is the bridge between frontend and IR — the only file that depends on both.
+// This is the bridge between frontend and IR.
 //
 // The builder is effect-aware: a pre-scan of the function AST determines which
-// locations are read-only and which calls are pure, so that loads and calls are
-// only deduplicated when it is semantically safe. It also resolves lexical
-// scopes and alpha-renames shadowed variables.
+// locations are read-only, so that loads are only deduplicated when it is
+// semantically safe; call purity is decided per callee (isPureCallee). It also
+// resolves lexical scopes and alpha-renames shadowed variables.
 class IRBuilder {
  public:
   explicit IRBuilder(IRModule* module, const CSEConfig& config = CSEConfig());
@@ -63,8 +63,8 @@ class IRBuilder {
 
   // Is a call to `callee` referentially transparent? `isMemberCall` distinguishes
   // `obj.m(...)` from `m(...)`: the builtin math whitelist matches on the bare
-  // name, so it may only be consulted for a *free* call -- otherwise a user
-  // method named `sin`/`max` would be treated as pure.
+  // name, so it may only be consulted for a *qualified free* call -- otherwise
+  // a user method named `sin`/`max` would be treated as pure.
   bool isPureCallee(const std::string& callee, bool isMemberCall) const;
   bool isReadOnlyRoot(const std::string& name) const;
   std::string rootName(const Expr& expr) const;
@@ -82,9 +82,9 @@ class IRBuilder {
   int typeLanes(const std::string& type) const;
 
   // Resolve a declared type to its alias class. The spelling is consulted
-  // first; a bare unknown name is then resolved through the configured type
-  // facts (`CSEConfig::typeAliases`, `valueTypeNames`), and anything still
-  // unresolved is `AliasClass::Unknown` (conservative, never PrivateLocal).
+  // first, then `CSEConfig::isVectorType` (PrivateLocal); a bare unknown name
+  // is resolved through `typeAliases`/`valueTypeNames`, and anything still
+  // unresolved is `AliasClass::Unknown` (conservative).
   AliasClass classifyType(const std::string& type) const;
 
   IRModule* _module;
@@ -112,8 +112,8 @@ class IRBuilder {
   // Every identifier the function text mentions (reads, writes, declarations,
   // callees). Reserved before the first alpha-rename so a generated name cannot
   // collide with a spelling the builder has not reached yet -- in particular an
-  // external name read later in the body (`x__s1` read after a shadowed `x` was
-  // renamed to `x__s1`).
+  // external name read later in the body (`x__s` read after a shadowed `x` was
+  // renamed to `x__s`).
   std::unordered_set<std::string> _sourceNames;
 
   // Vector lowering state (only used when config.lowerVectors is set).

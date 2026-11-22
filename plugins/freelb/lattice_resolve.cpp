@@ -15,7 +15,7 @@ namespace freelb {
 
 namespace {
 
-// Hardcoded lattice tables (mirrors tests/lattice_set.h).
+// Shape of a hardcoded lattice table.
 struct LatticeInfo {
   int dim;
   int q;

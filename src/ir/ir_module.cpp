@@ -17,7 +17,7 @@ namespace {
 //
 // Negative zero is not zero: `1.0 / -0.0` is -inf while `1.0 / 0.0` is +inf, so
 // the sign has to survive emission. Without this the `val == floor(val)` branch
-// below turns it into "0" -- an *integer* literal, which converts back to +0.0.
+// below turns it into "0" or "0.0" -- losing the sign, i.e. making it +0.0.
 //
 // `isFloat` keeps the type of an integral-valued constant. `4.0 / 3` is
 // 1.333... while `4 / 3` is 1, so a floating constant must keep its decimal
@@ -330,10 +330,10 @@ DAGNode* IRModule::createConstTyped(double val, bool isFloat,
   candidate->numKind = isFloat ? NumericKind::Float : NumericKind::Int;
   // A caller that knows the source spelling keeps it. Re-deriving the text from
   // the double loses information the source had: `1e16` becomes a 17-digit
-  // integer, and `-0.0` becomes `-0` -- an integer literal again, i.e. +0.0 --
-  // which silently changed the value of `1.0 / -0.0`. Only a constant that
-  // nobody spelled is formatted here, and formatConst keeps a floating
-  // constant's decimal point.
+  // integer instead of the spelling the source used. Only a constant that
+  // nobody spelled is formatted here, and formatConst keeps the sign of `-0.0`
+  // -- so `1.0 / -0.0` cannot silently change -- and adds a decimal point to a
+  // whole floating value below 1e15.
   candidate->numText = text.empty() ? formatConst(val, isFloat) : text;
   candidate->recomputeHash();
   return intern(candidate);

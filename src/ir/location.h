@@ -156,8 +156,8 @@ class AliasInfo {
  public:
   // `sig` supplies the parameter types; `crossAliasable` enables the
   // conservative rule for a function compiled without CSEConfig::noAlias (see
-  // writeAffectsRead). Both default to the historical body-only, no-cross
-  // behaviour so existing callers keep their meaning.
+  // writeAffectsRead). `sig` defaults to null (body only) and `crossAliasable`
+  // to true, the conservative cross-root reading.
   static AliasInfo build(const StmtIR* body, const FuncSignature* sig = nullptr,
                          bool crossAliasable = true);
 
@@ -216,8 +216,8 @@ class AliasInfo {
   // VarDecl wherever it appears, including a `for`-init.
   void recordRefDecl(const VarDeclIR* decl);
 
-  // Is `name` a parameter of the function? These are the only roots the
-  // `noAlias` licence separates from one another.
+  // Is `name` an aliasable parameter of the function? These are the only
+  // roots the `noAlias` licence separates from one another.
   bool isParamRoot(const std::string& name) const {
     return _paramRoots.count(name) != 0;
   }

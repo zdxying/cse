@@ -45,9 +45,9 @@ class Parser {
     // Preprocessing directives seen at top level. Directives are not part of
     // the modelled language, so a region containing one cannot be regenerated
     // from this AST: the guard would disappear and `#if 0` code would come back
-    // to life. The driver refuses the region before parsing (CSERegion::
-    // hasDirectives); the driver also checks the lexer tokens in
-    // optimizeRegion; this counter is the contract for anyone else.
+    // to life. The driver refuses the region before parsing (optimizeRegion
+    // checks the lexer tokens); this counter is the contract for anyone else
+    // that drives the parser directly.
     size_t directiveCount = 0;
   };
 
@@ -72,7 +72,7 @@ class Parser {
   std::string parseType();
 
   // Expression parsing (precedence climbing, low → high)
-  std::unique_ptr<Expr> parseExpr();        // entry: = += -= *= /=
+  std::unique_ptr<Expr> parseExpr();        // entry: = += -= *= /= %= &= |= ^=
   // Depth guard for the recursive paths above. The grammar is a chain of ~14
   // levels per nesting, and every `(`, unary operator and ternary costs another
   // 14 stack frames, so a pathological input (thousands of nested parentheses)
@@ -95,7 +95,7 @@ class Parser {
   static constexpr int kMaxStmtDepth = 512;
   void enterStmt();
   void leaveStmt() { --_stmtDepth; }
-  std::unique_ptr<Expr> parseAssignment();  // = += -= *= /=
+  std::unique_ptr<Expr> parseAssignment();  // = += -= *= /= %= &= |= ^=
   std::unique_ptr<Expr> parseTernary();     // a ? b : c
   std::unique_ptr<Expr> parseOr();          // ||
   std::unique_ptr<Expr> parseAnd();         // &&

@@ -25,9 +25,9 @@ class AlgebraicSimplifyPass : public Pass {
   // fpReassoc: additionally allow regrouping a multiplication chain, which
   // changes floating-point rounding.
   // assumeFloatOperands: when the numeric kind of an operand cannot be proven,
-  // treat it as floating. Only the zero identities consult it, to decide the
-  // kind of the constant they substitute -- without it they are skipped rather
-  // than risk turning a double division into an integer one.
+  // treat it as floating. The zero identities and constant-dropping rules use
+  // it to keep an expression's kind; without it they are skipped rather than
+  // risk turning a double division into an integer one.
   //
   // All five default to false: a pass constructed with no arguments still
   // applies the exact tier but no assumption-tier rule. The default pipeline

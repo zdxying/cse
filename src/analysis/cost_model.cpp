@@ -59,10 +59,10 @@ bool integralConst(const DAGNode* n, long long& out) {
   return true;
 }
 
-// True when every value `n` can take is a finite integer. A variable is
-// accepted because a bound may name an enclosing loop variable, whose bound
-// values are integral by construction; anything the evaluator cannot fold
-// (calls, loads, casts) is not a counted extent.
+// True when `n` is built from integral constants, variables, unary +/- and
+// + - * / (division exactness is checked by evalConst). A variable is accepted
+// because a bound may name an enclosing loop variable, whose bound values are
+// integral by construction; calls, loads and casts are not a counted extent.
 bool integralExtent(const DAGNode* n) {
   if (!n) return true;  // an absent expression is the constant 0
   switch (n->kind) {
@@ -416,7 +416,7 @@ class CostAnalyzer {
         break;
       }
       // These kinds introduce no declaration whose lane count could be
-      // inferred. Listed so a new StmtIRKind is a compile error here.
+      // inferred. Listed so a new StmtIRKind warns here.
       case StmtIRKind::ExprStmt:
       case StmtIRKind::Return:
         break;
@@ -433,7 +433,7 @@ class CostAnalyzer {
     // The depth identifies "we are in the same loop nest"; a later, sibling
     // loop at the same depth must still be counted, so the key also carries the
     // loop's variable name (unique per statement — even when two loops reuse a
-    // spelling, the unroller has already renamed them apart).
+    // spelling, the IRBuilder has already renamed them apart).
     std::string key =
         std::to_string(_stack.size()) + ":" +
         (_stack.empty() ? std::string() : _stack.back().var);

@@ -18,7 +18,7 @@ namespace cse {
 //  * Global       -- not declared in this function: storage that outlives the
 //    call and can be named from anywhere.
 //  * NoAlias      -- the caller guarantees this root aliases nothing else
-//    (opt-in, see CSEConfig::noAlias).
+//    (not produced; CSEConfig::noAlias is handled by AliasInfo).
 //  * Unknown      -- the spelling names neither a builtin value type nor a
 //    syntactic reference/pointer/array, and no type fact resolved it. A typedef
 //    for `double&` arrives as a bare identifier (`RealRef`), so the class

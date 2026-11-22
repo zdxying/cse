@@ -7,7 +7,7 @@
 // which is indistinguishable from a pass that has been gated shut.
 //
 // The rewrite is FLOP-neutral (`x = x + a` and `a + x` both cost one add), so the
-// pinned cost cannot see a regression; the function names are what the shape
+// pinned cost cannot see a regression; the collapsed shapes are what the shape
 // check in run_tests.sh greps for.
 
 //@cse

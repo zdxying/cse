@@ -1013,7 +1013,7 @@ for prof in default s; do
   grep -q 'q\[0\] = 2.0' "$fg_out" ||
     { echo "FAIL  [$prof] a store through a dereference was lost" >&2; fg_fail=1; }
 done
-# The optimized count must be all six regions (a skipped region is the old bug).
+# The optimized count must be all 14 regions (a skipped region is the old bug).
 # Run on a copy like every other stage: bin/cse writes <input>.cse next to the
 # input, and the source tree must stay untouched.
 cp "$FIXTURES/frontend_gaps.cpp" "$WORK/frontend_gaps_cov.cpp"
@@ -2049,9 +2049,9 @@ done
 (( syntax_fail == 0 )) || exit 1
 echo "ok    every optimizable fixture's output still compiles"
 
-# The exhaustive-switch convention (explicitly list every StmtIRKind so a new
-# one is a compile error, not a silent skip) has no compiler guard: -Wall
-# -Wextra does not flag a `default:` that swallows a new enumerator, and
+# The exhaustive-switch convention (explicitly list every StmtIRKind; a missing
+# case warns under -Wswitch) has no guard against a `default:` that swallows a
+# new enumerator: -Wall -Wextra does not flag it, and
 # -Wswitch-enum is too noisy to enable globally. This shape check pins the
 # convention instead: a statement-kind switch must be exhaustive or carry a
 # `// partial:` marker stating that handling only some kinds is deliberate.

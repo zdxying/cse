@@ -18,7 +18,7 @@ FreeLB 的接入：
 - `make.mk` 在 `-D_UNROLLFOR` 且 `csegen` 存在时加
   `-D_FLB_UR_CSE -I$(GEN_DIR)`，并按需从 `src/lbm/*.h` 生成 `.ur.h`；`csegen`
   缺失时告警并回退到 `src/lbm` 的循环版（`make.mk:85-101`）。
-- FreeLB CI（`.github/workflows/ci.yml`）两个 job：`engine` 构建并跑 pinned
+- FreeLB CI（`.github/workflows/ci.yml`）与 cse 相关的两个 job：`engine` 构建并跑 pinned
   submodule 的 `make test`；`unrollfor` 构建 csegen、跑
   `make -C tools/cse verify`，断言 dry-run 带
   `-D_FLB_UR_CSE -I../../generated`，并在有/无 xcore 下各编译一次
@@ -117,8 +117,7 @@ cd ~/FreeLB/examples/cavity3d && make
 
 `src/` 是零 FreeLB 语义的通用引擎：不 include `plugins/`，`CSEConfig` 没有
 latset 字段。判定标准是“无语义依赖”而非“零字面出现”——
-`grep -riE "freelb|latset|lattice" src/` 只命中少量注释，它们举例说明通用规则
-（符号常量不进身份、零方向分量、引用别名），不参与任何判断。
+`grep -riE "freelb|latset|lattice" src/` 只命中少量注释，它们均不参与任何判断。
 
 FreeLB 的行为只经通用扩展点进入：`CSEConfig::{resolveName, lowerVectors,
 vectorDim, isVectorType, isVectorProducingCall, vectorLocalName, constBindings,

@@ -71,8 +71,8 @@ inline DAGNode* resolveLatsetConst(IRModule& mod, const std::string& name,
 // - Simplify Type{expr} to just expr (CSE-friendly)
 // - Allow aggressive numeric algebraic rules (the kernels operate on real
 //   floating-point/complex fields) and treat lattice accessors as pure
-// - Resolve per-latset constants and lower `Vector<T, LatSet::d>` arithmetic
-//   when a `LatticeConfig` context is supplied.
+// - Resolve per-latset constants and install the vector-lowering hooks when a
+//   `LatticeConfig` context is supplied (the caller enables `lowerVectors`).
 inline CSEConfig createFreeLBConfig(const LatticeConfig& lat = {}) {
   CSEConfig config;
   config.tokenFilter = skipDoubleUnderscoreTokens;

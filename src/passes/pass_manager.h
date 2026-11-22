@@ -32,8 +32,8 @@ class PassManager {
   // oracle turn it on.
   void setCheckEffects(bool on) { _checkEffects = on; }
 
-  // Violations found by the effect check, one string per offending pass. Empty
-  // when checking is off or nothing was dropped or duplicated.
+  // Violations found by the effect check, one string per failing check per pass.
+  // Empty when checking is off or every effect was preserved in order.
   const std::vector<std::string>& effectViolations() const {
     return _effectViolations;
   }

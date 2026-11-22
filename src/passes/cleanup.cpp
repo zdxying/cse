@@ -221,8 +221,8 @@ bool combineChainedVarDeclAssignments(
   return changed;
 }
 
-// Try to combine chained Assign assignments (for reference parameters):
-// Pattern: Assign(x, 0) -> Assign(x, x+a) -> Assign(x, x+b) -> ...
+// Try to combine chained Assign assignments (the zero store is an Assign
+// rather than a VarDecl): Assign(x, 0) -> Assign(x, x+a) -> Assign(x, x+b)...
 // Replace first with combined: x = a + b + ...; remove rest
 bool combineChainedAssignAssignments(
     BlockIR* block, IRModule& mod,
@@ -311,7 +311,7 @@ bool pruneNested(StmtIR* s, IRModule& mod, bool allowUnsafeFpIdentities) {
       return changed;
     }
     // These kinds introduce no nested scope, so there is nothing to recurse
-    // into. Listed explicitly so a new StmtIRKind is a compile error here.
+    // into. Listed explicitly so a new StmtIRKind warns here.
     case StmtIRKind::ExprStmt:
     case StmtIRKind::Assign:
     case StmtIRKind::VarDecl:

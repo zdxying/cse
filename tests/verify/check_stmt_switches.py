@@ -6,8 +6,9 @@ in src/ and plugins/ must either list every StmtIRKind explicitly (no
 `default:`) or carry a `// partial:` marker on the `default:` line -- a partial
 switch is a deliberate choice to handle only some statement kinds, and the
 marker forces that choice to be written down. A bare `default:` would silently
-swallow a new StmtIRKind instead of making the omission a compile error, which
-is the exact failure mode the exhaustive-switch convention exists to prevent.
+swallow a new StmtIRKind instead of making the omission a -Wswitch warning,
+which is the exact failure mode the exhaustive-switch convention exists to
+prevent.
 
 Node-kind switches (DAGNode) are deliberately out of scope: many of them
 classify only a subset of node kinds by design (purity questions, cost

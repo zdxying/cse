@@ -6,9 +6,9 @@ namespace cse {
 
 namespace {
 
-// A stable name for a call's callee. A variable or member access names the
-// function; anything else is opaque. Passes never rename a callee, so this only
-// has to distinguish calls from each other, not reconstruct the source.
+// A name for a call's callee. A variable or member access names the function;
+// anything else is opaque. This only distinguishes calls from each other, not
+// reconstruct the source; a local callee rename (LoopUnroll) changes the atom.
 std::string calleeAtom(const DAGNode* callee) {
   if (!callee) return "<none>";
   if (callee->kind == NodeKind::Variable || !callee->name.empty())

@@ -20,9 +20,9 @@ namespace cse {
 
 // Does discarding `e`'s value lose an observable effect? An impure call writes
 // or observes mutable state; `++`/`--` writes its operand; and an assignment
-// spelled as an expression (the `a[i] = v` shape the builder did not lower into
-// an AssignIR) writes its target. Arithmetic has no effect, so discarding its
-// result is free -- but the increment sitting in the same expression is not.
+// spelled as an expression (`=`) writes its target. The builder lowers stores
+// to AssignIR, so this arm is defensive. Arithmetic has no effect, so discarding
+// its result is free -- but the increment sitting in the same expression is not.
 inline bool hasObservableEffect(const DAGNode* e) {
   if (!e) return false;
   if (e->kind == NodeKind::Call && !e->pure) return true;
@@ -76,7 +76,7 @@ inline bool isLeafValue(const DAGNode* e) {
 }
 
 // Is `e` cheap enough to duplicate at a use site (value propagation)? A leaf,
-// or a load marked shareable off a variable root. A load through a
+// or a member/arrow load marked shareable off a variable root. A load through a
 // pointer/reference that may alias a later store is not shareable, so copying
 // it to the use site would move the read past that store.
 inline bool isCheapShareableValue(const DAGNode* e) {

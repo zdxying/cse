@@ -81,6 +81,7 @@ src/
 └── analysis/
     ├── cost_model.h/cpp  # FLOP 成本分析
     ├── effects.h/cpp     # 可观察效果签名（效果保持 oracle 与 --verify 用）
+    ├── expansion.h/cpp   # 展开预算（ExpansionBudget）与饱和测量
     └── purity.h          # 纯度、可投机性、可共享值的唯一判定处
 plugins/
 └── freelb/
@@ -268,7 +269,7 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
    上下文：`10/k` 不得被单独提到条件之外，但整个 `k && 10/k` 可以作为一个临时量移动。
 
 5. **作用域与生成名**：IRBuilder 维护作用域栈并对遮蔽变量 alpha-rename
-   （如 `y__s1`），判据覆盖仍在作用域内的同名、已 pop 的兄弟作用域的同名，以及
+   （如 `y__s_1`），判据覆盖仍在作用域内的同名、已 pop 的兄弟作用域的同名，以及
    region 读或写但不声明的外部名字。构建前会预扫描函数中出现的全部标识符并
    `reserveName`，因此稍后才读到的外部名（`x__s`）也不会与 alpha-rename 撞节点。
    所有 invent 出来的名字（builder `*__s*`、展开 `*__u*`、CSE `_cse_*`、LICM
@@ -427,10 +428,11 @@ ForLoopIR
 
 ### 常量折叠（ConstantFoldPass）
 
-BinaryOp 的两个操作数都是 Constant 时在编译期计算结果（`foldConst`）。
+BinaryOp 的两个操作数都是 Constant 时，Add/Sub/Mul/Div 与比较在编译期计算
+（`foldConst`）。
 
-**例外：除数为 0 时不折叠。** 整数除零是未定义行为、浮点除零是 inf/NaN，`0` 是
-唯一对两者都错的答案，而 IR 不携带类型、无法区分二者；表达式原样保留。
+**除数为 0、整数除法不整除、结果非有限或操作数为符号常量时不折叠。** 整数除零
+是未定义行为、浮点除零是 inf/NaN，`0` 是唯一对两者都错的答案；表达式原样保留。
 
 **常量文本保留字面量拼写，int/float 类型参与身份。** `createConst` 只在调用方未
 给出拼写时才自行格式化：整数值的浮点（`isFloat`）补 `.0`，整数值的整数发射为裸
@@ -495,8 +497,8 @@ BinaryOp 的两个操作数都是 Constant 时在编译期计算结果（`foldCo
   该重写把两处文本出现折叠为一处，所以带副作用的调用、可写位置的 load 都不能作
   公因子；结构相同并不意味着可以互换。
 
-跨组合（如 `la*lb + ra*la → la*(lb+ra)`）与 `a*x ± a` 的形态归一需要 `+`/`*`
-满足交换律，因此挂在 `assumeNumericCommutative` 上；直组合（`la==ra`、`lb==rb`）
+跨组合（如 `la*lb + ra*la → la*(lb+ra)`）需要 `+`/`*` 满足交换律，因此挂在
+`assumeNumericCommutative` 上；直组合（`la==ra`、`lb==rb`）与 `a*x ± a` 的形态归一
 无条件生效。
 
 ### 值传播（ValuePropPass）
@@ -566,7 +568,7 @@ DCE 删除两类死代码，迭代至不动点（每轮重算读集与写集）�
 这类局部同样按迭代改名。展开前提见「正确性与安全模型」第 6 条。
 
 单个循环的 `maxUnroll`（64）不限制嵌套乘积：`unrollStmt` 先展开内层、再按外层次数克隆，
-所以每区域另有 65536 条语句的**聚合预算**（克隆前按“已展开循环体语句数 × 迭代次数”饱和
+所以每个函数另有 65536 条语句的**聚合预算**（克隆前按“已展开循环体语句数 × 迭代次数”饱和
 计费）。超出预算时保留该层循环——这是合法的 no-op，不是错误；小范围嵌套仍应完全展开。
 
 ### 加法重结合（ReassociatePass）

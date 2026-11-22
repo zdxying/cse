@@ -7,8 +7,8 @@
 // produces different code and every value-level test still passes.
 //
 // The census also pins the multi-character operators that must lex as one token.
-// Gaps it currently reports (single `|`, `%=`) are Phase B3 work; run_tests.sh
-// treats a census failure as XFAIL until then.
+// The census is a hard gate: run_tests.sh fails on any dropped byte or
+// mis-lexed operator (it is not an XFAIL).
 
 #include <cstdio>
 #include <string>

@@ -61,7 +61,7 @@ relative order of impure calls and increments.
 
 **Speculation is not duplication** — a guarded operand (ternary arm, right side of
 `&&`/`||`) may be hoisted only when `isSpeculatable`, or `k ? 1/k : 0` traps at
-`k == 0`. Expressions inside `if`/`else`/loops are nested and never lifted out;
+`k == 0`. Expressions inside `if`/`else`/loops are nested and never lifted out by CSE;
 a top-level `if` condition is guarded as a whole (`10/k` may not be hoisted alone).
 
 **Memory and aliasing** — cross-statement rewrites consult

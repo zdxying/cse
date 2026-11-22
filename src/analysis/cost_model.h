@@ -25,7 +25,7 @@ struct CSEConfig;
 struct CostResult {
   long long flops = 0;           // scalar FLOPs (+, -, *, /), vector-weighted
   long long vectorOps = 0;       // operations with at least one vector operand
-  long long memOps = 0;          // loads (per use site) + stores (per assignment)
+  long long memOps = 0;          // loads (per use site) + complex-lvalue stores
   long long totalNodes = 0;      // unique DAG nodes (not reference-weighted)
   long long stmts = 0;           // executed statements (loop-scaled)
   long long vars = 0;            // executed declarations (loop-scaled)

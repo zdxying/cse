@@ -10,7 +10,7 @@ class IRModule;
 // references with O(k) nodes, and the recursive walks/codegen pay per
 // reference. `maxExprDepth` bounds the longest DAG path (the stack depth of the
 // remaining recursive walks and of codegen); `maxStatements` bounds unrolled
-// bodies; `maxNodes` bounds the node pool.
+// bodies; `maxNodes` bounds the reachable DAG.
 //
 // The limits are deliberately generous: ordinary fixtures and the FreeLB
 // kernels are far below them. Exceeding one means the region is passed through
@@ -22,8 +22,8 @@ struct ExpansionBudget {
   std::size_t maxNodes = 262144;
 };
 
-// Saturating estimate of one module's expansion. The values stop at the
-// corresponding limit + 1, so a pathological DAG cannot overflow the counters.
+// Estimate of one module's expansion. `emittedRefs` and `maxExprDepth` stop at
+// the corresponding limit + 1; `statements` and `nodes` are counted directly.
 struct ExpansionStats {
   std::size_t emittedRefs = 0;
   std::size_t maxExprDepth = 0;

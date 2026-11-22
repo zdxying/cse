@@ -36,8 +36,8 @@ class AlgebraicSimplifyVisitor {
   bool unsafeIdentities_;
   // Regrouping a multiplication chain changes floating-point rounding.
   bool fpReassoc_;
-  // Treat an operand of unprovable numeric kind as floating, for the purpose of
-  // choosing the kind of the constant a zero identity substitutes.
+  // Treat an operand of unprovable numeric kind as floating when a rewrite must
+  // keep the expression's kind (a zero-identity constant, a dropped constant).
   bool assumeFloatOperands_;
 
   void visitStmt(StmtIR* stmt) {
@@ -208,8 +208,8 @@ class AlgebraicSimplifyVisitor {
     if (node->op != OpCode::Mul) return node;
     DAGNode* lhs = node->operands[0];
     DAGNode* rhs = node->operands[1];
-    // x * 2 → x + x. The constant must be dropped, so it may only be an
-    // integer 2: `i * 2.0` is a double multiply and `i + i` is not.
+    // x * 2 → x + x. Dropping the constant must keep the product's kind:
+    // `i * 2.0` and `i + i` differ; a floating 2.0 folds only for a float x.
     if (isConst(rhs, 2) && droppingKeepsKind(rhs, lhs) &&
         isReferentiallyTransparent(lhs) && isLeafValue(lhs))
       return module.createBinaryOp(OpCode::Add, lhs, lhs);
