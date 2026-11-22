@@ -31,6 +31,7 @@
 | `deep_double_chain` | `x*2*2*...` 级联：每个 `*2` 复制上一层的 Add，n 个因子产生 2^n 展开项（default 爆栈、`-s` 输出 MB 级） | 成本钉 + 输出字节上限（default/`-s`/`--generic`） | default / `-s` |
 | `member_purity` | 与内建数学函数同名的用户成员方法不得判纯（两次调用须各生效） | `verify_member_purity` | default / `-s` |
 | `frontend_forms` | 后缀 `i++`、一元 `+`、科学计数法字面量解析 | `verify_frontend_forms` (+`_safe`) | default / `-s` |
+| `brace_init` | `-s` 下 `simplifyBraceInit=false` 时 `T{...}` 区域被整块跳过；须保留声明类型为 cast 并优化 | `verify_brace_init` (+`_safe`) | — |
 | `comment_braces` | 注释/字面量里的 `{}` 使区域边界错位 | `verify_comment_braces` (+`_safe`) | default / `-s` |
 | `dead_store_effects` | DCE 删掉值里含 `++`/不纯调用的死 store | `verify_dead_store_effects` (+`_safe`) | default / `-s` |
 | `constant_edges` | `a/0` 被折叠成 0、`-0.0` 符号丢失、`1e16` 重拼 | `verify_constant_edges` (+`_safe`) | default / `-s` |
@@ -38,6 +39,7 @@
 | `incdec_safety` | `--x` 被当成 `-x`（自减被代数/重组 pass 抹掉） | `verify_incdec_safety` (+`_safe`) | default / `-s` |
 | `loop_bound` | 非整边界 `i<4.5` 被 `static_cast<int>` 截断、丢迭代 | `verify_loop_bound` (+`_safe`) | default / `-s` |
 | `loop_counter_kind` | 展开时计数器一律换成 int 常量（double 的 `4/i` 变整除、unsigned/size_t 回绕变负数）；`auto t = i` 丢类型；unsigned 与负常量比较翻转 | `verify_loop_counter_kind` (+`_safe`) | default / `-r` / `-s` |
+| `loop_callee_local` | 循环体局部的函数指针 callee 被改名会让 `--verify` 误报 dropped effect；循环必须保持 | 形状检查（`run_tests.sh`）+ 扫描 oracle | — |
 | `loop_unroll_semantics` | 复合算子丢失、load 被移过 store | `verify_loop_unroll_semantics` (+`_safe`) | default / `-s` |
 | `licm` | 保留循环中的不变量提升；`1/k`、循环内写、循环内局部变量不得提升 | `verify_licm` | default / `-s` / `-r` |
 | `value_prop_chain` | 平凡局部链内联后留下悬垂引用 | `verify_value_prop_chain` (+`_safe`) | default / `-s` |
@@ -56,7 +58,7 @@
 | `shadow_global` | region 读而未声明的外部名不得与内部同名声明共用节点 | 孪生差分（`twin_run`） | — |
 | `external_names` | 生成名（`x__s`）不得与稍后才读到的外部名撞节点 | 孪生差分（`twin_run`） | — |
 | `speculation` | 守卫内的除法/越界读不得被提出条件之外（`k ? 1/k : 0` 不得在 `k == 0` 时求值） | 孪生差分（`twin_run`） | `-s` |
-| `numeric_kind` | 丢掉唯一的浮点操作数、或把浮点表达式换成整型常量，会静默改变 C++ 类型 | `verify_numeric_kind` (+`_safe`) | default / `-s` |
+| `numeric_kind` | 丢掉唯一的浮点操作数、把浮点表达式换成整型常量、或内联初值时丢掉声明类型（`double d = i` 后的 `d/4` 变整除），会静默改变 C++ 类型 | `verify_numeric_kind` (+`_safe`) | default / `-s` |
 | `purity_names` | 内建纯函数白名单只认限定名（用户自定义 `max` 的两次调用须各生效） | `verify_purity_names` + 形状检查 | default |
 | `struct_region` | 纯数据 struct 区域被发射为空 | `verify_struct_region` | default / `-s` |
 | `region_toplevel` | 顶层声明被吞进下一个函数区域并丢弃 | `verify_region_toplevel` | default / `-s` |
@@ -95,7 +97,7 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   跑 aggressive 的 recombine=false/true；pass 契约跑 aggressive+recombine；round-trip 不跑
   pass，profile 无关。四个 oracle 还断言跳过上限（pass 契约只查非空；floor/cap：round-trip 271/11、
   ir-idempotence 780/33、effect-preservation 260/11、ir-invariants 260/11；当前实测
-  301/11、870/33、290/11、290/11），全跳过或空输入都会失败。
+  305/11、882/33、294/11、294/11），全跳过或空输入都会失败。
 - **库级**：`verify_config`（`CSEConfig` 契约，CLI 够不到的开关）、`verify_builder_guards`
   （空语句槽位的 builder 守卫，parser 保证不可达）、`verify_counter_prop`（`CounterPropPass`
   的嵌套作用域 copy-in 种子、幂等与效果保持：CLI 不注入该 Pass，故直接驱动它；判别循环自写计数器

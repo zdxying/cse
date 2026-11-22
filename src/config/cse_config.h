@@ -26,7 +26,7 @@ struct CSEConfig {
   std::function<bool(const Token&)> tokenFilter = nullptr;
 
   // If true, desugar Type{expr} to just expr (CSE-friendly).
-  // If false, brace initialization does not parse; the region is skipped.
+  // If false, preserve the type as a cast: Type{expr} -> (Type)expr.
   bool simplifyBraceInit = true;
 
   // ---- Semantics / safety ------------------------------------------------

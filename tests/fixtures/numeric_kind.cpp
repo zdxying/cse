@@ -38,6 +38,17 @@ double ref_self_div(double x) { return (x / x) / 2; }
 double sf_self_div_chain(double x) { double t = x / x; return t / 2; }
 double ref_self_div_chain(double x) { double t = x / x; return t / 2; }
 
+// A declared floating local initialized from an integer must keep the
+// declaration's conversion when ValueProp inlines it: `d / 4` is a floating
+// division, so 3 becomes 0.75 rather than 0.
+//@cse
+double sf_declared_double(int i) { double d = i; return d / 4; }
+double ref_declared_double(int i) { double d = i; return d / 4; }
+
+//@cse
+double sf_declared_const() { double d = 3; return d / 4; }
+double ref_declared_const() { double d = 3; return d / 4; }
+
 // Recombination must not move a floating sum into an unsigned product:
 // a*x + a is a double expression, a*(x+1) wraps x+1. Only the -r shape check
 // can see it (the default profile never factors).

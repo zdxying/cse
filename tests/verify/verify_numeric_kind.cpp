@@ -25,6 +25,11 @@ int main() {
   check("self_div", sf_self_div(2.0), ref_self_div(2.0));
   check("self_div_chain", sf_self_div_chain(2.0), ref_self_div_chain(2.0));
 
+  // ValueProp must keep the declaration's conversion when it inlines the
+  // initializer: d is a double even though the initializer is an int.
+  check("declared_double", sf_declared_double(3), ref_declared_double(3));
+  check("declared_const", sf_declared_const(), ref_declared_const());
+
   // The unsigned case must not be factored; run_tests.sh pins that shape under
   // `-s -r`. These values cover default and -s, where nothing is factored.
   check("recomb_unsigned", sf_recomb_unsigned(1.0, 4294967295u),

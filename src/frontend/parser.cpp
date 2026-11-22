@@ -1,10 +1,75 @@
 #include "parser.h"
 
+#include <cctype>
 #include <sstream>
 
 #include "diagnostics.h"
 
 namespace cse {
+
+namespace {
+
+std::string stripStorageSpecifiers(std::string type) {
+  for (const std::string w : {"static", "inline", "constexpr"}) {
+    size_t p = 0;
+    while ((p = type.find(w, p)) != std::string::npos) {
+      const bool left =
+          p == 0 || !(std::isalnum(static_cast<unsigned char>(type[p - 1])) ||
+                      type[p - 1] == '_');
+      const size_t end = p + w.size();
+      const bool right =
+          end == type.size() ||
+          !(std::isalnum(static_cast<unsigned char>(type[end])) ||
+            type[end] == '_');
+      if (left && right) {
+        type.erase(p, w.size());
+      } else {
+        p = end;
+      }
+    }
+  }
+  std::string out;
+  bool space = false;
+  for (const char ch : type) {
+    if (ch == ' ') {
+      space = !out.empty();
+      continue;
+    }
+    if (space) out += ' ';
+    space = false;
+    out += ch;
+  }
+  return out;
+}
+
+bool hasWord(const std::string& text, const std::string& word) {
+  for (size_t p = text.find(word); p != std::string::npos;
+       p = text.find(word, p + word.size())) {
+    const bool left =
+        p == 0 || !(std::isalnum(static_cast<unsigned char>(text[p - 1])) ||
+                    text[p - 1] == '_');
+    const size_t end = p + word.size();
+    const bool right =
+        end == text.size() ||
+        !(std::isalnum(static_cast<unsigned char>(text[end])) ||
+          text[end] == '_');
+    if (left && right) return true;
+  }
+  return false;
+}
+
+// The type spelling to use in a cast that preserves a brace-initializer's
+// declared type, or empty when a cast would be ill-formed. Storage specifiers
+// are not part of a cast; `auto`, references and arrays cannot be named there.
+std::string braceCastType(const std::string& type) {
+  const std::string t = stripStorageSpecifiers(type);
+  if (t.empty() || hasWord(t, "auto") || t.find('&') != std::string::npos ||
+      t.find('[') != std::string::npos)
+    return "";
+  return t;
+}
+
+}  // namespace
 
 Parser::Parser(const std::vector<Token>& tokens, const CSEConfig& config)
     : _config(config), _tokens(tokens) {}
@@ -717,6 +782,30 @@ std::unique_ptr<Expr> Parser::parsePrimary() {
       expect(TokenType::RBrace);
       return inner;
     }
+    if (check(TokenType::LBrace)) {
+      // `simplifyBraceInit` is off: preserve the declared type as a cast
+      // instead of dropping it (`T{expr}` -> `(T)expr`).
+      const std::string castType = braceCastType(tok.text);
+      if (castType.empty()) {
+        throw CSEError({"parse", "CSE-PARSE-EXPECT", tok.line, tok.col,
+                        "brace initialization of type '" + tok.text +
+                            "' is not modelled"});
+      }
+      advance();  // consume {
+      std::unique_ptr<Expr> inner;
+      if (check(TokenType::RBrace)) {
+        inner = std::make_unique<Expr>(ExprKind::Number, currentLoc());
+        inner->numVal = 0;
+        inner->numText = "0";
+      } else {
+        inner = parseExpr();
+      }
+      expect(TokenType::RBrace);
+      auto cast = std::make_unique<Expr>(ExprKind::Cast, currentLoc());
+      cast->castType = castType;
+      cast->operand = std::move(inner);
+      return cast;
+    }
     auto expr = std::make_unique<Expr>(ExprKind::Variable, currentLoc());
     expr->name = tok.text;
     // Handle :: qualified names: ns::member, std::sin, etc.
@@ -932,18 +1021,36 @@ std::unique_ptr<Stmt> Parser::parseVarDecl() {
 
   if (match(TokenType::Assign)) {
     decl->init = parseExpr();
-  } else if (check(TokenType::LBrace) && _config.simplifyBraceInit) {
-    // `T x{...}` value-initialization.
+  } else if (check(TokenType::LBrace)) {
+    // `T x{...}` value-initialization. With simplifyBraceInit off, keep the
+    // declared type as a cast instead of dropping it; `auto` already denotes
+    // the initializer's type, so it can be simplified in either mode.
+    const bool simplify = _config.simplifyBraceInit;
+    const bool isAuto = hasWord(stripStorageSpecifiers(typeStr), "auto");
+    const std::string castType = braceCastType(typeStr);
+    if (!simplify && !isAuto && (castType.empty() || !arrayBounds.empty())) {
+      throw CSEError({"parse", "CSE-PARSE-EXPECT", peek().line, peek().col,
+                      "brace initialization of type '" + typeStr +
+                          "' is not modelled"});
+    }
     advance();  // {
+    std::unique_ptr<Expr> inner;
     if (!check(TokenType::RBrace)) {
-      decl->init = parseExpr();
+      inner = parseExpr();
     } else {
-      auto zero = std::make_unique<Expr>(ExprKind::Number, currentLoc());
-      zero->numVal = 0;
-      zero->numText = "0";
-      decl->init = std::move(zero);
+      inner = std::make_unique<Expr>(ExprKind::Number, currentLoc());
+      inner->numVal = 0;
+      inner->numText = "0";
     }
     expect(TokenType::RBrace);
+    if (simplify || isAuto) {
+      decl->init = std::move(inner);
+    } else {
+      auto cast = std::make_unique<Expr>(ExprKind::Cast, currentLoc());
+      cast->castType = castType;
+      cast->operand = std::move(inner);
+      decl->init = std::move(cast);
+    }
   }
   expect(TokenType::Semicolon);
   return decl;

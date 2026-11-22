@@ -198,7 +198,7 @@ cost_stage "default" "" default \
   loop_unroll_semantics=12 value_prop_chain=6 cleanup_store_index=5 cost_nested=355 cost_descending=35 \
   ref_param_store=9 loop_unroll_inline=39 struct_region=2 region_toplevel=3 semantics_fixes=73 \
   chained_accum=3 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
-  numeric_kind=14 cleanup_chain_effects=8 loop_unroll_chain=42 purity_names=2 \
+  numeric_kind=16 cleanup_chain_effects=8 loop_unroll_chain=42 purity_names=2 \
   zero_product_kind=5 licm=1105 loop_counter_kind=38 for_update_writes=4 noalias_scope=5
 # `pp_directives` is deliberately absent from this table: every one of its
 # regions is passed through unchanged, so it has no post-pass FLOP count to pin
@@ -217,7 +217,7 @@ cost_stage "-s" "-s" s \
   loop_unroll_semantics=12 value_prop_chain=6 cleanup_store_index=5 \
   ref_param_store=9 loop_unroll_inline=40 struct_region=2 region_toplevel=3 semantics_fixes=72 \
   chained_accum=5 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
-  numeric_kind=16 cleanup_chain_effects=8 loop_unroll_chain=22 speculation=8 loop_escape=15 dce_nested=5 \
+  numeric_kind=18 cleanup_chain_effects=8 loop_unroll_chain=22 speculation=8 loop_escape=15 dce_nested=5 \
   zero_product_kind=12 licm=1007 loop_counter_kind=39 for_update_writes=4 noalias_scope=5
 
 # A chain of `* 2` used to crash the default profile and emit megabytes under
@@ -643,6 +643,24 @@ done
 (( lc_fail == 0 )) || exit 1
 echo "ok    break/continue survive in braced loop bodies"
 
+# A body-local function pointer called through `fp(x)` must not be renamed: the
+# effect oracle keys an impure call by its callee, so `fp` -> `fp__u0` reads as a
+# dropped effect under --verify. Keep the loop rolled instead.
+echo "=== loop-callee shape check ==="
+cp "$FIXTURES/loop_callee_local.cpp" "$WORK/loop_callee_local.cpp"
+lc_callee_rc=0
+"$CSE" --verify "$WORK/loop_callee_local.cpp" \
+  >/dev/null 2>"$WORK/loop_callee_local.err" || lc_callee_rc=$?
+if [[ "$lc_callee_rc" == 0 ]] &&
+   grep -q '0 skipped-unreadable' "$WORK/loop_callee_local.err" &&
+   grep -q 'for (' "$WORK/loop_callee_local.cpp.cse"; then
+  echo "ok    a called-through local keeps its loop and effects"
+else
+  echo "FAIL  a called-through local was renamed or dropped" >&2
+  sed 's/^/      /' "$WORK/loop_callee_local.err" | head -5 >&2
+  exit 1
+fi
+
 # Deeply nested expressions used to overflow the parser's stack: `bin/cse` died
 # with SIGSEGV and wrote no output at all. The nesting limit turns that into a
 # normal unreadable region -- a diagnostic, a passthrough, and exit code 3.
@@ -1028,6 +1046,27 @@ run_verifier_for verify_cleanup_chain_effects.cpp "ALL CLEANUP-CHAIN CHECKS PASS
 run_verifier_for verify_cleanup_chain_effects.cpp "ALL CLEANUP-CHAIN CHECKS PASSED" s
 run_verifier_for verify_numeric_kind.cpp "ALL NUMERIC-KIND CHECKS PASSED" default
 run_verifier_for verify_numeric_kind.cpp "ALL NUMERIC-KIND CHECKS PASSED" s
+
+# `-s` sets simplifyBraceInit=false. The region must still parse and optimize
+# (the declared type is preserved as a cast), not be passed through.
+echo "=== brace initialization under -s ==="
+for prof in default s; do
+  cp "$FIXTURES/brace_init.cpp" "$WORK/$prof/brace_init.cpp"
+  if [[ "$prof" == s ]]; then
+    "$CSE" -s "$WORK/$prof/brace_init.cpp" \
+      >/dev/null 2>"$WORK/$prof-brace.err" || true
+  else
+    "$CSE" "$WORK/$prof/brace_init.cpp" \
+      >/dev/null 2>"$WORK/$prof-brace.err" || true
+  fi
+  grep -q '0 skipped-unreadable' "$WORK/$prof-brace.err" || {
+    echo "FAIL  [$prof] a brace-initialization region was skipped" >&2
+    cat "$WORK/$prof-brace.err" >&2
+    exit 1
+  }
+done
+run_verifier_for verify_brace_init.cpp "ALL BRACE-INIT CHECKS PASSED" default
+run_verifier_for verify_brace_init.cpp "ALL BRACE-INIT CHECKS PASSED" s
 # The zero identities substitute a constant, so the constant must carry the
 # expression's kind. Only the values catch it: folding to the wrong kind leaves
 # the FLOP count identical and both spellings parse.

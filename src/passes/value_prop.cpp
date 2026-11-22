@@ -1,5 +1,7 @@
 #include "value_prop.h"
 
+#include <cctype>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -69,6 +71,85 @@ DAGNode* propExpr(DAGNode* e, IRModule& mod,
   return rebuildWithOperands(mod, e, newOps);
 }
 
+// The declaration's type if a value of that type can be spelled in a cast, or
+// empty. A storage specifier (`static`, `inline`) is not part of a cast; a
+// reference, array or `auto` cannot be named there.
+std::string stripStorageSpecifiers(std::string type) {
+  for (const std::string w : {"static", "inline", "constexpr"}) {
+    size_t p = 0;
+    while ((p = type.find(w, p)) != std::string::npos) {
+      const bool left =
+          p == 0 || !(std::isalnum(static_cast<unsigned char>(type[p - 1])) ||
+                      type[p - 1] == '_');
+      const size_t end = p + w.size();
+      const bool right =
+          end == type.size() ||
+          !(std::isalnum(static_cast<unsigned char>(type[end])) ||
+            type[end] == '_');
+      if (left && right) {
+        type.erase(p, w.size());
+      } else {
+        p = end;
+      }
+    }
+  }
+  std::string out;
+  bool space = false;
+  for (const char ch : type) {
+    if (ch == ' ') {
+      space = !out.empty();
+      continue;
+    }
+    if (space) out += ' ';
+    space = false;
+    out += ch;
+  }
+  return out;
+}
+
+bool hasWord(const std::string& text, const std::string& word) {
+  for (size_t p = text.find(word); p != std::string::npos;
+       p = text.find(word, p + word.size())) {
+    const bool left =
+        p == 0 || !(std::isalnum(static_cast<unsigned char>(text[p - 1])) ||
+                    text[p - 1] == '_');
+    const size_t end = p + word.size();
+    const bool right =
+        end == text.size() ||
+        !(std::isalnum(static_cast<unsigned char>(text[end])) ||
+          text[end] == '_');
+    if (left && right) return true;
+  }
+  return false;
+}
+
+std::string castableDeclType(const VarDeclIR* decl) {
+  if (!decl->arrayBounds.empty()) return "";
+  const std::string t = stripStorageSpecifiers(decl->type);
+  if (t.empty() || hasWord(t, "auto") || t.find('&') != std::string::npos ||
+      t.find('[') != std::string::npos)
+    return "";
+  return t;
+}
+
+// The value to substitute for a declaration. Inlining drops the declaration's
+// implicit conversion: `double d = i; d / 4` must not become `i / 4`, an
+// integer division. When the initializer's kind differs from the declared
+// type, wrap it in a cast to that type; if the type cannot be named in a cast,
+// `ok` is cleared and the caller must keep the declaration.
+DAGNode* declaredValue(IRModule& mod, const VarDeclIR* decl, bool& ok) {
+  DAGNode* value = decl->init;
+  const NumericKind declared = numericKindOfType(decl->type);
+  if (declared == NumericKind::Unknown || value->numKind == declared)
+    return value;
+  const std::string type = castableDeclType(decl);
+  if (type.empty()) {
+    ok = false;
+    return value;
+  }
+  return mod.createCast(type, value);
+}
+
 // Walk statements and collect the definitions that may be inlined.
 //
 // `blocked` = names that must not be inlined (parameters, plus anything
@@ -86,7 +167,7 @@ DAGNode* propExpr(DAGNode* e, IRModule& mod,
 // also left out: substituting its value into the binding would produce an
 // ill-formed or semantically different reference (see
 // AliasInfo::isAliasedReferent).
-void walkStmt(StmtIR* stmt,
+void walkStmt(StmtIR* stmt, IRModule& mod,
               const std::unordered_set<std::string>& blocked,
               const LocationSet& written, const AliasInfo& aliases,
               std::unordered_map<std::string, DAGNode*>& defs,
@@ -102,24 +183,30 @@ void walkStmt(StmtIR* stmt,
               blocked.find(decl->name) == blocked.end() &&
               !aliases.isAliasedReferent(decl->name) &&
               initDepsStable(decl->init, written, aliases)) {
-            defs[decl->name] = decl->init;
-            toRemove.push_back(decl->name);
+            bool ok = true;
+            DAGNode* value = declaredValue(mod, decl, ok);
+            if (ok) {
+              defs[decl->name] = value;
+              toRemove.push_back(decl->name);
+            }
           }
         }
-        walkStmt(s.get(), blocked, written, aliases, defs, toRemove);
+        walkStmt(s.get(), mod, blocked, written, aliases, defs, toRemove);
       }
       break;
     }
     case StmtIRKind::ForLoop: {
       auto* f = static_cast<ForLoopIR*>(stmt);
-      walkStmt(f->init.get(), blocked, written, aliases, defs, toRemove);
-      walkStmt(f->body.get(), blocked, written, aliases, defs, toRemove);
+      walkStmt(f->init.get(), mod, blocked, written, aliases, defs, toRemove);
+      walkStmt(f->body.get(), mod, blocked, written, aliases, defs, toRemove);
       break;
     }
     case StmtIRKind::IfElse: {
       auto* ie = static_cast<IfElseIR*>(stmt);
-      walkStmt(ie->thenBranch.get(), blocked, written, aliases, defs, toRemove);
-      walkStmt(ie->elseBranch.get(), blocked, written, aliases, defs, toRemove);
+      walkStmt(ie->thenBranch.get(), mod, blocked, written, aliases, defs,
+               toRemove);
+      walkStmt(ie->elseBranch.get(), mod, blocked, written, aliases, defs,
+               toRemove);
       break;
     }
     // A declaration is only ever visited from the Block branch above, where its
@@ -242,7 +329,8 @@ void ValuePropPass::run(IRModule& module) {
     // Collect trivial definitions
     std::unordered_map<std::string, DAGNode*> defs;
     std::vector<std::string> toRemove;
-    walkStmt(module.body.get(), skip, reassigned, aliases, defs, toRemove);
+    walkStmt(module.body.get(), module, skip, reassigned, aliases, defs,
+             toRemove);
     if (defs.empty()) break;
 
     applyProp(module.body.get(), module, defs);

@@ -355,6 +355,35 @@ bool readsWrittenVar(DAGNode* init, const LocationSet& written,
   return false;
 }
 
+// Does the loop body use `name` as a call's callee?
+//
+// The effect oracle keys an impure call by its callee name
+// (analysis/effects.cpp). Renaming a body local that is called through a
+// function-pointer variable would change `call:fp` to `call:fp__u0`, which
+// `--verify` reports as a dropped effect on correct code. Such a local cannot
+// be inlined either (its initializer is a variable), so the loop stays rolled.
+bool usedAsCallee(StmtIR* body, const std::string& name) {
+  bool used = false;
+  forEachExprDeep(body, [&](DAGNode*& root) {
+    if (!root) return;
+    std::vector<DAGNode*> stack = {root};
+    while (!stack.empty()) {
+      DAGNode* e = stack.back();
+      stack.pop_back();
+      if (e->kind == NodeKind::Call && !e->operands.empty()) {
+        const DAGNode* callee = e->operands[0];
+        if (callee && callee->kind == NodeKind::Variable &&
+            callee->name == name) {
+          used = true;
+          return;
+        }
+      }
+      for (DAGNode* op : e->operands) stack.push_back(op);
+    }
+  });
+  return used;
+}
+
 // Inline confined local declarations (name -> init) and drop the declarations.
 // `inlinable` holds names whose uses are fully contained in the loop body.
 // Recurses into nested statements so declarations in nested blocks are removed
@@ -947,6 +976,10 @@ std::unique_ptr<StmtIR> unrollStmt(
     // mutable variable (which later passes would treat as loop-invariant).
     std::set<std::string> decls;
     collectDeclNames(f->body.get(), decls);
+    // A local called through a function pointer must keep its name: both
+    // inlining and renaming would change the callee atom (see usedAsCallee).
+    for (const auto& name : decls)
+      if (usedAsCallee(f->body.get(), name)) return stmt;
     std::unordered_map<std::string, DAGNode*> declInits;
     collectDeclInits(f->body.get(), declInits);
     std::set<std::string> inlinable;

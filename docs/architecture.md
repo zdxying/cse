@@ -161,7 +161,7 @@ pass 类）。内部头仍随 `make install` 安装，但不属于稳定性承�
 
 | 类别 | 字段 | 作用 |
 |------|------|------|
-| 前端 | `tokenFilter` / `simplifyBraceInit` | 跳过指定 token；`T{expr}` 是否简化为 `expr` |
+| 前端 | `tokenFilter` / `simplifyBraceInit` | 跳过指定 token；`T{expr}` 是否简化为 `expr`（关闭时保留为 `(T)expr`） |
 | 数值授权 | `assumeNumericCommutative` / `assumeNumericAssociative` / `allowFpReassoc` / `allowUnsafeFpIdentities` / `assumeFloatOperands` | 交换/结合律、浮点重排、特殊值恒等式、无法证明 kind 时的浮点假设；见「代数规则的授权档」 |
 | 纯度/别名 | `isPureFunction` / `noAlias` | 注册项目纯函数；声明不同指针/引用参数互不别名 |
 | 类型事实 | `typeAliases` / `valueTypeNames` | `optimizeFile` 扫描到的文件级 `using`/`typedef`/结构体名；项目 profile 可预填（如 FreeLB 的 `T`/`CELL`） |
@@ -524,6 +524,9 @@ double t = val * val; // 内联后: double t = a * a;
 - 初值读取的变量不得在整个函数内被写过（`initDepsStable` 经
   `AliasInfo::writeAffectsRead` 查同一 `reassigned`），否则
   `double t = a; a = b; return t;` 会被改写成 `a = b; return a;`；
+- 初值的数值 kind 与声明类型不一致时，先插入到声明类型的 cast
+  （`double d = i` 内联为 `(double)i`），否则 `d / 4` 会退化成整除；
+  类型不能写作 cast（`auto`、引用、数组）时保留声明，不内联；
 - 不内联函数参数本身——但"以只读参数为初值的局部"可以内联；
 - 只处理 `VarDecl` 初值；`Assign` 的右值不内联。
 
@@ -602,7 +605,8 @@ oracle 也钉住这一点）。
 
 前端是面向内核子集的递归下降解析器。它支持命名空间/`using`/`typename`/`class`
 模板前缀、`static`/`const`/`inline` 修饰、引用与指针形参、参数/局部声明中的
-`unsigned int` 复合拼写、`T{expr}` 括号初始化（`simplifyBraceInit` 控制是否简化）、
+`unsigned int` 复合拼写、`T{expr}` 括号初始化（`simplifyBraceInit` 控制是否简化；
+关闭时保留为 `(T)expr`）、
 前后缀 `++`/`--`、一元 `+`、科学计数法与浮点后缀、`f(void)` 空形参表、
 `<<`/`>>` 与位算子，以及 `latset::c<LatSet>(k)` 这类不透明模板调用。
 模板实参与 `<` 比较的区分规则：`ident<…>` 仅在实参列表合法、且 `>` 后紧跟
