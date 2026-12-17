@@ -39,7 +39,8 @@ enum class AliasClass {
 // type this cannot resolve is Unknown, never PrivateLocal. PrivateLocal means
 // "not reachable by another root", not "assignment is side-effect free": DCE
 // additionally assumes a trivial assignment, so a class with an effectful
-// operator= is a known limitation.
+// operator= is a known limitation. Dead-declaration removal requires
+// `VarDeclIR::triviallyDeletable`, which is false for class types.
 AliasClass classifyDeclaredType(const std::string& type);
 
 // May a write to one root of this class change a read of another aliasable

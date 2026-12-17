@@ -415,7 +415,8 @@ bool pruneBlock(BlockIR* block, IRModule& mod, bool allowUnsafeFpIdentities) {
                         (decl->init->kind == NodeKind::Constant && decl->init->constVal == 0);
       // Also check for const variable declarations with effectively constant initializers that are never used
       bool isConstInit = decl->init && isEffectivelyConstant(decl->init);
-      if (isZeroInit || isConstInit) {
+      // Class-type constructors/destructors are not modelled in the IR.
+      if (decl->triviallyDeletable && (isZeroInit || isConstInit)) {
         auto uit = uses.find(decl->name);
         if ((uit == uses.end() || uit->second == 0) &&
             !written.containsRoot(decl->name)) {

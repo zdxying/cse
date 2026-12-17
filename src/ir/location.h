@@ -104,11 +104,9 @@ void collectReadNames(DAGNode* e, std::unordered_set<std::string>& out);
 void collectReadNames(StmtIR* stmt, std::unordered_set<std::string>& out);
 
 // The reads whose *storage* a rewrite must keep stable: every variable name a
-// call reads except its callee. A callee expression is not storage -- a write
-// to a name that spells it does not change the call, and a call through a
-// reassigned function-pointer variable is impure unless the project registered
-// the callee by name. Use this for "may I reuse this across a write?"; use
-// `collectReadNames` when counting whether a name is referenced at all.
+// call reads except a bare function-name callee. A compound callee still
+// contributes its receiver and indices (`c.getOmega()` reads `c`). Use this for
+// "may I reuse this across a write?"; `collectReadNames` is for liveness.
 void collectStableReadNames(DAGNode* e, std::unordered_set<std::string>& out);
 
 // Every variable occurrence, counted. The read-counting walk (an element

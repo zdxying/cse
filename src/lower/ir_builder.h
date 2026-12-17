@@ -87,6 +87,10 @@ class IRBuilder {
   // unresolved is `AliasClass::Unknown` (conservative).
   AliasClass classifyType(const std::string& type) const;
 
+  // True for builtin scalar/pointer/array spellings (through typeAliases),
+  // false for valueTypeNames/vectors, references and unresolved spellings.
+  bool isTriviallyDeletableType(const std::string& type) const;
+
   IRModule* _module;
   CSEConfig _config;
 

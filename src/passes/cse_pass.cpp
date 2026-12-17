@@ -348,6 +348,7 @@ void CSEPass::run(IRModule& module) {
       auto decl = std::make_unique<VarDeclIR>();
       decl->type = "auto";
       decl->aliasClass = AliasClass::PrivateLocal;
+      decl->triviallyDeletable = true;
       decl->name = varName;
       decl->init = target;
 

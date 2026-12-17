@@ -76,6 +76,10 @@ struct VarDeclIR : StmtIR {
   // valueTypeNames). Kept on the IR node so a pass does not have to re-derive a
   // typedef'd reference from a spelling that does not carry `&`.
   AliasClass aliasClass = AliasClass::Unknown;
+  // Builtin scalar/pointer/array or a compiler temporary: dropping a dead
+  // declaration is safe. Class types (valueTypeNames/vectors) may have
+  // constructors/destructors the IR does not model and are kept.
+  bool triviallyDeletable = false;
 };
 
 struct ForLoopIR : StmtIR {

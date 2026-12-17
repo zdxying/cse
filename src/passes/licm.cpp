@@ -140,6 +140,7 @@ void hoistOne(IRModule& module, BlockIR* block, std::size_t index,
   auto decl = std::make_unique<VarDeclIR>();
   decl->type = "auto";
   decl->aliasClass = AliasClass::PrivateLocal;
+  decl->triviallyDeletable = true;
   decl->name = module.freshName("_licm_" + std::to_string(candidate->id));
   decl->init = candidate;
   DAGNode* temp = module.getVar(decl->name);

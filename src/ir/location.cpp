@@ -215,12 +215,14 @@ void collectStableReadNames(DAGNode* root, std::unordered_set<std::string>& out)
     if (!visited.insert(e).second) continue;
     if (e->kind == NodeKind::Variable && !e->name.empty()) out.insert(e->name);
     for (size_t i = 0; i < e->operands.size(); ++i) {
-      // A call's operand 0 is the callee expression, not storage the call reads:
-      // writing a name that happens to spell the callee (or any other root) does
-      // not change the call. A call through a reassigned function-pointer
-      // variable is impure unless the project registered the callee by name, so
-      // no sharing rewrite depends on this read anyway.
-      if (e->kind == NodeKind::Call && i == 0) continue;
+      // A bare variable callee is a function name, not storage; a compound
+      // callee (c.getOmega(), p->f()) still reads its receiver, so revisit it
+      // to keep that dependency.
+      if (e->kind == NodeKind::Call && i == 0) {
+        DAGNode* callee = e->operands[0];
+        if (callee && callee->kind != NodeKind::Variable) stack.push_back(callee);
+        continue;
+      }
       stack.push_back(e->operands[i]);
     }
   }

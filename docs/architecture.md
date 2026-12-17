@@ -408,6 +408,9 @@ IR 构建期即完成自然去重：节点由按种类划分的工厂创建并 `
 守卫节点只在该节点 `isSpeculatable` 时提取。顶层 `if` 的整个条件树也属于守卫上下文，
 分支则作为 nested 排除。每个候选在提出前检查定义点到每个使用点
 之间没有写入其操作数（`writesPerStmt`），并把引用别名闭包展开到 referent。
+依赖收集（`collectStableReadNames`）只跳过裸函数名的 callee；成员/箭头 callee 的
+receiver（`c.getOmega()` 的 `c`、`p->getOmega()` 的 `p`）计入读集，因此不纯调用或写
+会阻止跨语句复用，而没有任何干扰写的成员调用仍可共享。
 
 提取循环维护增量的 node→statement 索引：写集只算一次，替换只走候选的使用语句，
 插入后只重算受影响语句的节点集。仍逐个提取（替换会重建父节点，改变子表达式的使用
@@ -517,6 +520,8 @@ double t = val * val; // 内联后: double t = a * a;
 安全约束：
 
 - 只内联上述"零成本"表达式；
+- 只内联可平凡删除的声明（`VarDeclIR::triviallyDeletable`）：类类型
+  `Guard g = 1.0;` 的构造/转换不在 IR 中，内联并删除声明会丢掉这些效果；
 - 被内联的变量本身不得被重新赋值（预扫描 `collectWriteLocations` 得到
   `reassigned`，再经 `AliasInfo::closeWrites` 把引用局部变量的写展开到其 referent）；
 - 不得内联某个引用的 referent（`AliasInfo::isAliasedReferent`）：`double& r = v;`
@@ -534,7 +539,10 @@ double t = val * val; // 内联后: double t = a * a;
 
 DCE 删除两类死代码，迭代至不动点（每轮重算读集与写集）：
 
-- 未初始化或零初始化的局部声明，且既没被读也没被写；
+- 未初始化或零初始化的局部声明，且既没被读也没被写，并且声明类型可平凡删除
+  （`VarDeclIR::triviallyDeletable`：内置标量/指针/标量数组，或 `auto` 等编译器临时量）。
+  类类型（`CSEConfig::valueTypeNames`、向量）可能带有 IR 未建模的构造/析构或成员初始化，
+  即使零初始化也保留（`Guard g;` 不删）；
 - 目标是本函数私有存储、读计数为 0、右值无副作用的赋值。
 
 **赋值的三条独立不删除条件：**
@@ -688,7 +696,7 @@ CSE 的增量索引（C1 的前半）已落地；完整单遍化可独立进行�
 | **CFG 支持** | 支持 break/continue/goto | 待实现 |
 | **效果签名覆盖全部调用** | `analysis/effects.h` 只统计不纯调用与 inc/dec，所以“把有副作用的调用误判为纯”在 `--verify` 下不可见；分类边界（qualified builtin / bare / member / 注册表）由 `verify_call_purity` 钉住，但注册表本身是 ground truth，错误注册在 IR 里没有独立证据 | 部分实现 |
 | **效果签名不含 store** | store 不进入 `--verify` 的签名；值位置赋值表达式已在 build 期拒绝，语句级 store 的复制仍无独立 oracle | 部分实现 |
-| **DCE 的私有存储假设** | `PrivateLocal` 只表示“无其它根可达”，DCE 另外假设赋值是平凡的；带副作用 `operator=` 的类类型仍可能被当死存储删除 | 已知局限；`ir/alias_class.h` 已写明 |
+| **DCE 的私有存储假设** | `PrivateLocal` 只表示“无其它根可达”，DCE 另外假设赋值是平凡的；带副作用 `operator=` 的类类型仍可能被当死存储删除。类类型**声明**的删除已由 `VarDeclIR::triviallyDeletable` 拦下（构造/析构不删），但赋值仍按平凡 `operator=` 处理 | 已知局限；`ir/alias_class.h` 已写明 |
 
 ## 成本模型与实测
 

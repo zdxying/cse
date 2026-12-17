@@ -177,11 +177,13 @@ bool pruneBlock(BlockIR* block,
     if ((*it)->kind == StmtIRKind::VarDecl) {
       auto* decl = static_cast<VarDeclIR*>(it->get());
       // An uninitialized or zero-initialized local that is neither read nor
-      // written, and whose initializer has no effect of its own.
+      // written, has a no-effect initializer, and has a trivially deletable
+      // type (class types may run unmodeled constructors/destructors).
       bool isZeroInit = !decl->init ||
                         (decl->init->kind == NodeKind::Constant && decl->init->constVal == 0);
       auto rit = reads.find(decl->name);
-      if (isZeroInit && !hasObservableEffect(decl->init) &&
+      if (decl->triviallyDeletable && isZeroInit &&
+          !hasObservableEffect(decl->init) &&
           (rit == reads.end() || rit->second == 0) &&
           !written.containsRoot(decl->name))
         remove = true;

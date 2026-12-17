@@ -199,7 +199,8 @@ cost_stage "default" "" default \
   ref_param_store=9 loop_unroll_inline=39 struct_region=2 region_toplevel=3 semantics_fixes=73 \
   chained_accum=3 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=16 cleanup_chain_effects=8 loop_unroll_chain=42 purity_names=2 \
-  zero_product_kind=5 licm=1105 loop_counter_kind=38 for_update_writes=4 noalias_scope=5
+  zero_product_kind=5 licm=1105 loop_counter_kind=38 for_update_writes=4 noalias_scope=5 \
+  member_receiver=10 non_trivial_decl=0
 # `pp_directives` is deliberately absent from this table: every one of its
 # regions is passed through unchanged, so it has no post-pass FLOP count to pin
 # (it reports 0 -> 0). Its oracle is `verify_pp_directives` plus the shape
@@ -218,7 +219,8 @@ cost_stage "-s" "-s" s \
   ref_param_store=9 loop_unroll_inline=40 struct_region=2 region_toplevel=3 semantics_fixes=72 \
   chained_accum=5 cleanup_nested=5 loop_control=6 member_purity=2 const_typing=7 \
   numeric_kind=18 cleanup_chain_effects=8 loop_unroll_chain=22 speculation=8 loop_escape=15 dce_nested=5 \
-  zero_product_kind=12 licm=1007 loop_counter_kind=39 for_update_writes=4 noalias_scope=5
+  zero_product_kind=12 licm=1007 loop_counter_kind=39 for_update_writes=4 noalias_scope=5 \
+  member_receiver=10 non_trivial_decl=0
 
 # A chain of `* 2` used to crash the default profile and emit megabytes under
 # `-s`: the leaf-only gate in strengthReduce is the fix. The cost pin above
@@ -1125,6 +1127,18 @@ run_verifier_for verify_write_visibility.cpp "ALL WRITE-VISIBILITY CHECKS PASSED
 run_verifier_for verify_effect_duplication.cpp "ALL EFFECT-DUPLICATION CHECKS PASSED" default
 # A user method named after a builtin math function must not be treated as pure.
 run_verifier_for verify_member_purity.cpp "ALL MEMBER-PURITY CHECKS PASSED" default
+# Member-call receiver reads across a write, plus a clean-share shape check.
+run_verifier_for verify_member_receiver.cpp "ALL MEMBER-RECEIVER CHECKS PASSED" default
+run_verifier_for verify_member_receiver.cpp "ALL MEMBER-RECEIVER CHECKS PASSED" s
+if body "double sf_plain_receiver(" "$WORK/default/member_receiver.cpp.cse" | grep -q "_cse_"; then
+  echo "ok    a member call with no interfering write is still shared"
+else
+  echo "FAIL  the receiver fix disabled sharing for a clean member call" >&2
+  exit 1
+fi
+# Class-type declarations with unmodeled ctor/dtor effects must survive.
+run_verifier_for verify_non_trivial_decl.cpp "ALL NON-TRIVIAL-DECL CHECKS PASSED" default
+run_verifier_for verify_non_trivial_decl.cpp "ALL NON-TRIVIAL-DECL CHECKS PASSED" s
 # ...and neither must a user-defined *free* function of the same name. The
 # whitelist now requires a qualified callee (`std::sqrt`), because a bare `max`
 # is exactly what user code defines. The verifier counts calls (the value alone

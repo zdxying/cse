@@ -175,7 +175,10 @@ void walkStmt(StmtIR* stmt, IRModule& mod,
       for (auto& s : b->stmts) {
         if (s->kind == StmtIRKind::VarDecl) {
           auto* decl = static_cast<VarDeclIR*>(s.get());
-          if (decl->init && isCheapShareableValue(decl->init) &&
+          // Inlining removes the declaration, dropping a class type's
+          // constructor/conversion (`Guard g = 1.0;`).
+          if (decl->triviallyDeletable && decl->init &&
+              isCheapShareableValue(decl->init) &&
               blocked.find(decl->name) == blocked.end() &&
               !aliases.isAliasedReferent(decl->name) &&
               initDepsStable(decl->init, written, aliases)) {

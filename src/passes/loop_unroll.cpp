@@ -55,6 +55,7 @@ std::unique_ptr<StmtIR> cloneStmt(const StmtIR* stmt) {
       out->arrayBounds = d->arrayBounds;
       out->init = d->init;
       out->aliasClass = d->aliasClass;
+      out->triviallyDeletable = d->triviallyDeletable;
       return out;
     }
     case StmtIRKind::ExprStmt: {

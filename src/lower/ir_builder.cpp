@@ -36,6 +36,14 @@ std::string baseTypeName(const std::string& type) {
   return base;
 }
 
+// Strip `[N]` bounds so `double [8]` classifies its element.
+std::string stripArrayBounds(std::string type) {
+  const size_t lb = type.find('[');
+  if (lb != std::string::npos) type.resize(lb);
+  while (!type.empty() && type.back() == ' ') type.pop_back();
+  return type;
+}
+
 // A slot the parser always fills in, and that this file used to dereference
 // unconditionally. A null one is a bug in the parser, and `*nullptr` is undefined
 // behaviour that no build reports -- the process reads whatever is at that
@@ -109,6 +117,38 @@ AliasClass IRBuilder::classifyType(const std::string& type) const {
     break;
   }
   return AliasClass::Unknown;
+}
+
+bool IRBuilder::isTriviallyDeletableType(const std::string& type) const {
+  // Builtin scalar/pointer spellings and arrays of a builtin value are trivial;
+  // alias chains resolve through typeAliases, but valueTypeNames/vectors and
+  // qualified/template/unknown spellings are not.
+  std::string spelling = stripArrayBounds(type);
+  for (int depth = 0; depth < 16; ++depth) {
+    const AliasClass c = classifyDeclaredType(spelling);
+    if (c == AliasClass::PrivateLocal || c == AliasClass::Pointer) return true;
+    if (c == AliasClass::Reference) return false;
+    if (c == AliasClass::Array) {
+      const std::string elem = stripArrayBounds(spelling);
+      if (elem.empty() || elem == spelling) return false;
+      spelling = elem;
+      continue;
+    }
+    if (c != AliasClass::Unknown) return false;  // Global/NoAlias
+    if (spelling.find("::") != std::string::npos ||
+        spelling.find('<') != std::string::npos)
+      return false;
+    const std::string base = baseTypeName(spelling);
+    if (base.empty()) return false;
+    auto it = _config.typeAliases.find(base);
+    if (it != _config.typeAliases.end()) {
+      spelling = it->second;
+      continue;
+    }
+    if (_config.valueTypeNames.count(base)) return false;
+    return false;
+  }
+  return false;
 }
 
 void IRBuilder::prescanFunction(const FunctionDef& func) {
@@ -483,6 +523,7 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
             // A lowered vector component is a private scalar of the enclosing
             // object, never another name for caller storage.
             d->aliasClass = AliasClass::PrivateLocal;
+            d->triviallyDeletable = true;
             d->name = internal;
             d->init = v.comps[i];
             block->stmts.push_back(std::move(d));
@@ -498,6 +539,7 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
       if (stmt.init) decl->init = buildExpr(*stmt.init);
       // Declare after the initializer (initializer sees the outer binding).
       decl->aliasClass = classifyType(stmt.varType);
+      decl->triviallyDeletable = isTriviallyDeletableType(stmt.varType);
       decl->name = declare(stmt.varName);
       _module->getVar(decl->name)->vecDim = typeLanes(stmt.varType);
       _module->setVarKind(decl->name, numericKindOfType(stmt.varType));

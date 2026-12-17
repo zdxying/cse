@@ -30,6 +30,8 @@
 | `effect_duplication` | `x*2→x+x` 复制有副作用的操作数；重写只对叶操作数生效，复合操作数保持乘法 | `verify_effect_duplication` (+`_safe`) | default / `-s` |
 | `deep_double_chain` | `x*2*2*...` 级联：每个 `*2` 复制上一层的 Add，n 个因子产生 2^n 展开项（default 爆栈、`-s` 输出 MB 级） | 成本钉 + 输出字节上限（default/`-s`/`--generic`） | default / `-s` |
 | `member_purity` | 与内建数学函数同名的用户成员方法不得判纯（两次调用须各生效） | `verify_member_purity` | default / `-s` |
+| `member_receiver` | 成员调用的 receiver 读依赖：纯 getter 不得跨不纯调用被 CSE/LICM/LoopUnroll 复用；无干扰写时仍可共享 | `verify_member_receiver` + 形状检查 | default / `-s` |
+| `non_trivial_decl` | DCE/Cleanup/ValueProp 不得删除带构造/析构的类类型声明（`Guard g;`、`Guard g = 1.0;`） | `verify_non_trivial_decl` | default / `-s` |
 | `frontend_forms` | 后缀 `i++`、一元 `+`、科学计数法字面量解析 | `verify_frontend_forms` (+`_safe`) | default / `-s` |
 | `brace_init` | `-s` 下 `simplifyBraceInit=false` 时 `T{...}` 区域被整块跳过；须保留声明类型为 cast 并优化 | `verify_brace_init` (+`_safe`) | — |
 | `comment_braces` | 注释/字面量里的 `{}` 使区域边界错位 | `verify_comment_braces` (+`_safe`) | default / `-s` |
@@ -97,7 +99,7 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   跑 aggressive 的 recombine=false/true；pass 契约跑 aggressive+recombine；round-trip 不跑
   pass，profile 无关。四个 oracle 还断言跳过上限（pass 契约只查非空；floor/cap：round-trip 271/11、
   ir-idempotence 780/33、effect-preservation 260/11、ir-invariants 260/11；当前实测
-  305/11、882/33、294/11、294/11），全跳过或空输入都会失败。
+  311/11、900/33、300/11、300/11），全跳过或空输入都会失败。
 - **库级**：`verify_config`（`CSEConfig` 契约，CLI 够不到的开关）、`verify_builder_guards`
   （空语句槽位的 builder 守卫，parser 保证不可达）、`verify_counter_prop`（`CounterPropPass`
   的嵌套作用域 copy-in 种子、幂等与效果保持：CLI 不注入该 Pass，故直接驱动它；判别循环自写计数器
@@ -145,7 +147,9 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   `verify_csegen`（未知 `--lattice`、namespace 区域、using-only 区域、未建模顶层、零特化
   必须失败且不写文件；coverage 计数须等于实际特化数）、
   `verify_licm`（不变量提升的安全门：深纯 + 无副作用 + 可投机 + 不读循环内写/声明名；
-  直接驱动 `LICMPass`，并检查幂等、效果保持与 `crossesStatements` 声明）。
+  直接驱动 `LICMPass`，并检查幂等、效果保持与 `crossesStatements` 声明），
+  `verify_member_receiver`（成员调用 receiver 读依赖与“无写时仍共享”形状检查），
+  `verify_non_trivial_decl`（类类型局部声明的构造/析构计数，覆盖 DCE/Cleanup/ValueProp）。
 - **词法**：`verify_lexer`（token 普查；另以 `static_assert` 钉住 `Lexer`/`Parser` 不得由临时量构造——
   它们的输入是借用的，右值重载已 `delete`）。
 - **孪生差分**：`run_tests.sh` 的 `twin_run` 对表中标注孪生差分的夹具（以及
