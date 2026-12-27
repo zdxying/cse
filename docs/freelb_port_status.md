@@ -65,13 +65,16 @@ FreeLB 的接入：
     上界为命名或表达式时不展开；计数器类型必须是基本标量或标准无符号 typedef
     （`size_t`/`uint32_t`…），替换常量携带该类型；项目自定义 typedef、`bool`/`char`
     以及与负常量比较的 unsigned 计数器不展开（`src/passes/loop_unroll.cpp`）。
-  - `Vector` 只覆盖分量式 `+ - * /`、点积、常量分量索引和 `latset::c` 触发；
-    无矩阵/张量运算，无通用构造。
+  - `Vector` 覆盖分量式 `+ - * /`、点积、标量初值广播（含 `Vector u{}`）、
+    `+=`/`/=` 等逐 lane 赋值与常量分量索引、运行时局部索引的 lane 选择，以及
+    `latset::c` 触发；无矩阵/张量运算，无通用构造。
   - `opp` 等未登记的调用按不透明/不纯处理；`getOmega`、`template get<>` /
     `hasField<>`、`getnorm2` / `getsum` / `getnorm` / `dot` 已由
     `isFreeLBPureFunction` 登记为纯函数，可去重和提取。
-  - 符号索引（如 `u_value[ForceScheme::scalardir]`）按原文发射；索引变成常量
-    后才解析。
+  - 参数向量上的符号索引按原文发射；降级后的局部向量上的符号索引按 lane 选择
+    （读为三元选择，写为逐 lane 条件更新），索引变成常量后再折叠为分量变量。
+    索引须无副作用且不得读取正在更新的向量；向量引用/指针局部变量保持原样，
+    不按值降级；降级后的局部向量不能作为整体调用实参。
 - **`CounterProp` 的向量局部映射**依赖 `vectorLocalName` 的命名约定
   （`unew[1] → unew_1`），是启发式；作用域变复杂时需改为显式映射。
 - **submodule 工作流**：引擎每次改动需要“引擎提交 + FreeLB 指针 bump”两步。

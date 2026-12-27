@@ -226,6 +226,22 @@ void collectVars(const Expr& e, std::unordered_set<std::string>& out) {
   for (const auto& a : e.callArgs)
     if (a) collectVars(*a, out);
 }
+
+bool exprMentionsName(const Expr& e, const std::string& name) {
+  if (e.kind == ExprKind::Variable && e.name == name) return true;
+  if (e.base && exprMentionsName(*e.base, name)) return true;
+  if (e.lhs && exprMentionsName(*e.lhs, name)) return true;
+  if (e.rhs && exprMentionsName(*e.rhs, name)) return true;
+  if (e.operand && exprMentionsName(*e.operand, name)) return true;
+  if (e.cond && exprMentionsName(*e.cond, name)) return true;
+  if (e.trueExpr && exprMentionsName(*e.trueExpr, name)) return true;
+  if (e.falseExpr && exprMentionsName(*e.falseExpr, name)) return true;
+  for (const auto& i : e.indices)
+    if (i && exprMentionsName(*i, name)) return true;
+  for (const auto& a : e.callArgs)
+    if (a && exprMentionsName(*a, name)) return true;
+  return false;
+}
 }  // namespace
 
 void IRBuilder::prescanExpr(const Expr& expr) {
@@ -352,10 +368,14 @@ std::string IRBuilder::rootName(const Expr& expr) const {
 
 // ===== Scope handling =====
 
-void IRBuilder::pushScope() { _scopes.emplace_back(); }
+void IRBuilder::pushScope() {
+  _scopes.emplace_back();
+  _vecLocalScopes.emplace_back();
+}
 
 void IRBuilder::popScope() {
   if (!_scopes.empty()) _scopes.pop_back();
+  if (!_vecLocalScopes.empty()) _vecLocalScopes.pop_back();
 }
 
 std::string IRBuilder::declare(const std::string& name) {
@@ -423,6 +443,104 @@ int IRBuilder::typeLanes(const std::string& type) const {
   return _config.vectorLanes ? _config.vectorLanes(type) : 0;
 }
 
+bool IRBuilder::isVectorDeclType(const std::string& type) const {
+  if (!_config.lowerVectors) return false;
+  // A reference or pointer to a vector names other storage; lowering it into a
+  // per-lane copy would turn aliasing writes into copies. Arrays are rejected
+  // for the same reason (the elements are not a private value object).
+  AliasClass c = classifyDeclaredType(type);
+  if (c == AliasClass::Reference || c == AliasClass::Pointer ||
+      c == AliasClass::Array)
+    return false;
+  return _config.isVectorType && _config.isVectorType(type);
+}
+
+int IRBuilder::vectorDeclLanes(const std::string& type) const {
+  const int lanes = typeLanes(type);
+  return lanes > 0 ? lanes : _vecDim;
+}
+
+const IRBuilder::VecLocalBinding* IRBuilder::findLocalVectorBinding(
+    const std::string& name) const {
+  for (auto it = _vecLocalScopes.rbegin(); it != _vecLocalScopes.rend(); ++it) {
+    auto f = it->find(name);
+    if (f != it->end()) return &f->second;
+  }
+  return nullptr;
+}
+
+void IRBuilder::bindLocalVector(const std::string& name, bool isVector,
+                                std::vector<DAGNode*> comps) {
+  if (_vecLocalScopes.empty()) _vecLocalScopes.emplace_back();
+  VecLocalBinding b;
+  b.isVector = isVector;
+  b.comps = std::move(comps);
+  _vecLocalScopes.back()[name] = std::move(b);
+}
+
+bool IRBuilder::isDuplicableExpr(const Expr& expr) const {
+  switch (expr.kind) {
+    case ExprKind::Number:
+    case ExprKind::Variable:
+      return true;
+    case ExprKind::BinaryOp:
+      if (expr.isAssignment) return false;
+      return (!expr.lhs || isDuplicableExpr(*expr.lhs)) &&
+             (!expr.rhs || isDuplicableExpr(*expr.rhs));
+    case ExprKind::UnaryOp:
+      if (expr.name == "++" || expr.name == "--") return false;
+      return !expr.operand || isDuplicableExpr(*expr.operand);
+    case ExprKind::PostfixOp:
+      return false;
+    case ExprKind::ArrayAccess:
+      if (expr.base && !isDuplicableExpr(*expr.base)) return false;
+      for (const auto& i : expr.indices)
+        if (i && !isDuplicableExpr(*i)) return false;
+      return true;
+    case ExprKind::MemberAccess:
+    case ExprKind::ArrowAccess:
+      return !expr.base || isDuplicableExpr(*expr.base);
+    case ExprKind::Cast:
+      return !expr.operand || isDuplicableExpr(*expr.operand);
+    case ExprKind::Ternary:
+      return (!expr.cond || isDuplicableExpr(*expr.cond)) &&
+             (!expr.trueExpr || isDuplicableExpr(*expr.trueExpr)) &&
+             (!expr.falseExpr || isDuplicableExpr(*expr.falseExpr));
+    case ExprKind::Call: {
+      std::string calleeText;
+      bool isMemberCall = false;
+      if (expr.base) {
+        if (expr.base->kind == ExprKind::Variable)
+          calleeText = expr.base->name;
+        else if (expr.base->kind == ExprKind::MemberAccess ||
+                 expr.base->kind == ExprKind::ArrowAccess) {
+          calleeText = expr.base->memberName;
+          isMemberCall = true;
+        }
+      }
+      if (!isPureCallee(calleeText, isMemberCall)) return false;
+      if (expr.base && !isDuplicableExpr(*expr.base)) return false;
+      for (const auto& a : expr.callArgs)
+        if (a && !isDuplicableExpr(*a)) return false;
+      return true;
+    }
+  }
+  return false;
+}
+
+DAGNode* IRBuilder::selectVectorComponent(const std::vector<DAGNode*>& comps,
+                                          DAGNode* index) const {
+  if (comps.empty()) return nullptr;
+  if (comps.size() == 1) return comps[0];
+  DAGNode* result = comps.back();
+  for (int i = static_cast<int>(comps.size()) - 2; i >= 0; --i) {
+    DAGNode* cond = _module->createBinaryOp(
+        OpCode::Eq, index, _module->createConst(i, std::to_string(i)));
+    result = _module->createTernary(cond, comps[i], result);
+  }
+  return result;
+}
+
 // ===== Build =====
 
 void IRBuilder::buildFunction(const FunctionDef& func) {
@@ -445,7 +563,7 @@ void IRBuilder::buildFunction(const FunctionDef& func) {
   _seenNames.clear();
   _externallyReferenced.clear();
   _vectorVars.clear();
-  _vecLocalComps.clear();
+  _vecLocalScopes.clear();
   _vecDim = _config.lowerVectors ? _config.vectorDim : 0;
   pushScope();  // parameter/base scope
   for (const auto& p : func.params) {
@@ -508,15 +626,31 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
       return ifIR;
     }
     case StmtKind::VarDecl: {
-      // Vector-typed local: lower to per-component scalar declarations.
-      if (_config.lowerVectors && stmt.init) {
-        VecValue v = buildValue(*stmt.init);
+      // A vector-typed local is recognised from its declared type, so an
+      // initializer that parsed as a scalar (empty `{}` -> 0, or `u = 0`) still
+      // becomes one scalar local per lane with the scalar broadcast.
+      if (isVectorDeclType(stmt.varType)) {
+        const int lanes = vectorDeclLanes(stmt.varType);
+        VecValue v;
+        if (stmt.init) v = buildValue(*stmt.init);
+        std::vector<DAGNode*> comps;
         if (v.vec) {
+          comps = v.comps;
+        } else if (lanes > 0) {
+          DAGNode* initNode = v.scalar
+                                  ? v.scalar
+                                  : _module->createConst(0, "0");
+          comps.assign(static_cast<size_t>(lanes), initNode);
+        }
+        if (!comps.empty()) {
           auto block = std::make_unique<BlockIR>();
           std::vector<DAGNode*> compVars;
-          for (size_t i = 0; i < v.comps.size(); ++i) {
+          for (size_t i = 0; i < comps.size(); ++i) {
+            // Synthetic component names live only in the local binding: they
+            // must not enter the source-name scopes (a source `u_0` would be
+            // captured) and must avoid every reserved source spelling.
             std::string internal =
-                declare(stmt.varName + "_" + std::to_string(i));
+                _module->freshName(stmt.varName + "_" + std::to_string(i));
             DAGNode* var = _module->getVar(internal);
             auto d = std::make_unique<VarDeclIR>();
             d->type = "T";
@@ -525,12 +659,19 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
             d->aliasClass = AliasClass::PrivateLocal;
             d->triviallyDeletable = true;
             d->name = internal;
-            d->init = v.comps[i];
+            d->init = comps[i];
             block->stmts.push_back(std::move(d));
             compVars.push_back(var);
           }
-          _vecLocalComps[stmt.varName] = std::move(compVars);
+          bindLocalVector(stmt.varName, /*isVector=*/true, std::move(compVars));
           return block;
+        }
+        if (stmt.init) {
+          throw CSEError({"build", "CSE-BUILD-VECTOR-DIM", stmt.loc.line,
+                          stmt.loc.col,
+                          "cannot lower vector local '" + stmt.varName +
+                              "' of type '" + stmt.varType +
+                              "': lane count is unknown"});
         }
       }
       auto decl = std::make_unique<VarDeclIR>();
@@ -543,6 +684,7 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
       decl->name = declare(stmt.varName);
       _module->getVar(decl->name)->vecDim = typeLanes(stmt.varType);
       _module->setVarKind(decl->name, numericKindOfType(stmt.varType));
+      bindLocalVector(stmt.varName, /*isVector=*/false);
       return decl;
     }
     case StmtKind::Return: {
@@ -551,29 +693,53 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
       return ret;
     }
     case StmtKind::Assignment: {
-      // Vector assignment: lower to per-component assignments.
-      if (_config.lowerVectors && stmt.rhs &&
-          (_vectorVars.count(stmt.varName) ||
-           _vecLocalComps.count(stmt.varName))) {
+      // Vector assignment: lower to per-component assignments. A vector local
+      // shadows a parameter of the same name; a scalar local shadows the
+      // outer vector and must stay scalar.
+      const VecLocalBinding* lb = findLocalVectorBinding(stmt.varName);
+      const bool localVec = lb && lb->isVector;
+      const bool paramVec = !lb && _vectorVars.count(stmt.varName) != 0;
+      if (_config.lowerVectors && stmt.rhs && (localVec || paramVec)) {
+        std::vector<DAGNode*> targetComps;
+        if (localVec) targetComps = lb->comps;
+        const int paramLanes =
+            _module->getVar(stmt.varName)->vecDim > 0
+                ? _module->getVar(stmt.varName)->vecDim
+                : _vecDim;
+        const size_t targetLanes =
+            localVec ? targetComps.size()
+                     : static_cast<size_t>(paramLanes > 0 ? paramLanes : 0);
         VecValue v = buildValue(*stmt.rhs);
+        std::vector<DAGNode*> rhsComps;
         if (v.vec) {
+          if (!targetLanes || v.comps.size() != targetLanes) {
+            throw CSEError({"build", "CSE-BUILD-VECTOR-DIM", stmt.loc.line,
+                            stmt.loc.col,
+                            "vector assignment to '" + stmt.varName +
+                                "' has mismatched lane counts"});
+          }
+          rhsComps = v.comps;
+        } else if (v.scalar && targetLanes > 0) {
+          rhsComps.assign(targetLanes, v.scalar);
+        }
+        if (!rhsComps.empty()) {
           auto block = std::make_unique<BlockIR>();
-          auto lt = _vecLocalComps.find(stmt.varName);
-          for (size_t i = 0; i < v.comps.size(); ++i) {
-            if (lt != _vecLocalComps.end()) {
-              auto assign = std::make_unique<AssignIR>();
-              assign->target = lt->second[i]->name;
-              assign->value = v.comps[i];
-              block->stmts.push_back(std::move(assign));
+          DAGNode* base = nullptr;
+          if (paramVec) {
+            if (!isBound(stmt.varName))
+              _externallyReferenced.insert(stmt.varName);
+            base = varRef(stmt.varName);
+          }
+          for (size_t i = 0; i < rhsComps.size(); ++i) {
+            auto assign = std::make_unique<AssignIR>();
+            if (localVec) {
+              assign->target = targetComps[i]->name;
             } else {
-              DAGNode* base = varRef(stmt.varName);
-              DAGNode* acc = _module->createArrayAccess(
+              assign->targetExpr = _module->createArrayAccess(
                   base, _module->createConst(i, std::to_string(i)), false);
-              auto assign = std::make_unique<AssignIR>();
-              assign->targetExpr = acc;
-              assign->value = v.comps[i];
-              block->stmts.push_back(std::move(assign));
             }
+            assign->value = rhsComps[i];
+            block->stmts.push_back(std::move(assign));
           }
           return block;
         }
@@ -598,13 +764,139 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
       if (stmt.expr && stmt.expr->kind == ExprKind::BinaryOp &&
           stmt.expr->isAssignment && stmt.expr->lhs &&
           stmt.expr->lhs->kind != ExprKind::Variable) {
+        const Expr& lhs = *stmt.expr->lhs;
+        const Expr& rhs = *stmt.expr->rhs;
+        OpCode compound = assignOpCode(stmt.expr->op);
+
+        // A store through an element of a lowered vector local: resolve a
+        // constant lane to its scalar variable, and a runtime index to one
+        // conditional update per lane (the condition is duplicated, so it must
+        // be side-effect free).
+        if (_config.lowerVectors && lhs.kind == ExprKind::ArrayAccess &&
+            lhs.base && lhs.base->kind == ExprKind::Variable) {
+          const VecLocalBinding* lb =
+              findLocalVectorBinding(lhs.base->name);
+          if (lb && lb->isVector) {
+            if (lhs.indices.size() != 1 || !lhs.indices[0]) {
+              throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX",
+                              lhs.loc.line, lhs.loc.col,
+                              "lowered vector local supports one index"});
+            }
+            VecValue idxVal = buildValue(*lhs.indices[0]);
+            if (idxVal.vec || !idxVal.scalar) {
+              throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX",
+                              lhs.loc.line, lhs.loc.col,
+                              "vector local index is not a scalar"});
+            }
+            VecValue rhsVal = buildValue(rhs);
+            if (rhsVal.vec || !rhsVal.scalar) {
+              throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX",
+                              rhs.loc.line, rhs.loc.col,
+                              "element of a lowered vector local requires a "
+                              "scalar value"});
+            }
+            if (idxVal.scalar->kind == NodeKind::Constant &&
+                idxVal.scalar->symbol.empty()) {
+              const double dv = idxVal.scalar->constVal;
+              const int i = static_cast<int>(dv);
+              if (static_cast<double>(i) == dv && i >= 0 &&
+                  static_cast<size_t>(i) < lb->comps.size()) {
+                auto assign = std::make_unique<AssignIR>();
+                assign->target = lb->comps[i]->name;
+                assign->value = rhsVal.scalar;
+                if (compound != OpCode::Assign) assign->compoundOp = compound;
+                return assign;
+              }
+              throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX",
+                              lhs.loc.line, lhs.loc.col,
+                              "constant index is out of range for lowered "
+                              "vector local"});
+            }
+            if (!isDuplicableExpr(*lhs.indices[0])) {
+              throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX",
+                              lhs.loc.line, lhs.loc.col,
+                              "index of a lowered vector local is duplicated "
+                              "across lanes and must be side-effect free"});
+            }
+            if (exprMentionsName(*lhs.indices[0], lhs.base->name)) {
+              throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX",
+                              lhs.loc.line, lhs.loc.col,
+                              "index of a lowered vector local reads the "
+                              "vector being updated; evaluate it into a scalar "
+                              "local first"});
+            }
+            auto block = std::make_unique<BlockIR>();
+            for (size_t i = 0; i < lb->comps.size(); ++i) {
+              DAGNode* updated = rhsVal.scalar;
+              if (compound != OpCode::Assign) {
+                updated = _module->createBinaryOp(compound, lb->comps[i],
+                                                  rhsVal.scalar);
+              }
+              DAGNode* cond = _module->createBinaryOp(
+                  OpCode::Eq, idxVal.scalar,
+                  _module->createConst(i, std::to_string(i)));
+              auto assign = std::make_unique<AssignIR>();
+              assign->target = lb->comps[i]->name;
+              assign->value =
+                  _module->createTernary(cond, updated, lb->comps[i]);
+              block->stmts.push_back(std::move(assign));
+            }
+            return block;
+          }
+        }
+
+        // Whole-vector store to a complex lvalue (`field()[i] = ...`). An RHS
+        // that names a whole vector object (a parameter or vector-producing
+        // call) keeps the single assignment; an RHS lowered from a local's
+        // scalar components is split per lane through the lvalue, which is
+        // evaluated once per lane and therefore must be side-effect free.
+        if (_config.lowerVectors && stmt.expr->rhs) {
+          VecValue rhsVal = buildValue(rhs);
+          if (rhsVal.vec) {
+            if (rhsVal.base) {
+              auto assign = std::make_unique<AssignIR>();
+              assign->targetExpr = buildExpr(lhs);
+              assign->value = rhsVal.base;
+              if (compound != OpCode::Assign) assign->compoundOp = compound;
+              return assign;
+            }
+            if (!isDuplicableExpr(lhs)) {
+              throw CSEError({"build", "CSE-BUILD-VECTOR-LVALUE",
+                              lhs.loc.line, lhs.loc.col,
+                              "whole-vector assignment to a side-effecting "
+                              "lvalue is not modelled"});
+            }
+            DAGNode* targetBase = buildExpr(lhs);
+            if (!targetBase) {
+              throw CSEError({"build", "CSE-BUILD-VECTOR-LVALUE",
+                              lhs.loc.line, lhs.loc.col,
+                              "empty vector assignment lvalue"});
+            }
+            auto block = std::make_unique<BlockIR>();
+            for (size_t i = 0; i < rhsVal.comps.size(); ++i) {
+              auto assign = std::make_unique<AssignIR>();
+              assign->targetExpr = _module->createArrayAccess(
+                  targetBase, _module->createConst(i, std::to_string(i)),
+                  false);
+              if (compound != OpCode::Assign) assign->compoundOp = compound;
+              assign->value = rhsVal.comps[i];
+              block->stmts.push_back(std::move(assign));
+            }
+            return block;
+          }
+          auto assign = std::make_unique<AssignIR>();
+          assign->targetExpr = buildExpr(lhs);
+          assign->value = rhsVal.scalar;
+          if (compound != OpCode::Assign) assign->compoundOp = compound;
+          return assign;
+        }
+
         auto assign = std::make_unique<AssignIR>();
-        assign->targetExpr = buildExpr(*stmt.expr->lhs);
-        assign->value = buildExpr(*stmt.expr->rhs);
+        assign->targetExpr = buildExpr(lhs);
+        assign->value = buildExpr(rhs);
         // `a[i] += x` keeps its operator rather than becoming
         // `a[i] = a[i] + x`: the latter would evaluate a side-effecting lvalue
         // (e.g. `a[i++] += x`) twice.
-        OpCode compound = assignOpCode(stmt.expr->op);
         if (compound != OpCode::Assign) assign->compoundOp = compound;
         return assign;
       }
@@ -622,10 +914,20 @@ DAGNode* IRBuilder::buildExpr(const Expr& expr) {
   if (_config.lowerVectors) {
     VecValue v = buildValue(expr);
     if (!v.vec) return v.scalar;
-    // Whole-vector context (e.g. `field = u_value`): fall back to the named
-    // vector variable rather than a single component.
+    // Whole-vector context: a parameter/vector-producing call still has a
+    // whole object to name; a lowered local's components have none, so asking
+    // for them as one scalar is not representable.
+    if (v.base) return v.base;
     std::string root = rootName(expr);
-    if (!root.empty()) return varRef(root);
+    if (!root.empty()) {
+      if (const VecLocalBinding* b = findLocalVectorBinding(root))
+        if (b->isVector)
+          throw CSEError({"build", "CSE-BUILD-VECTOR-VALUE", expr.loc.line,
+                          expr.loc.col,
+                          "cannot use lowered vector local '" + root +
+                              "' as a whole-vector value"});
+      return varRef(root);
+    }
     return v.comps.empty() ? nullptr : v.comps[0];
   }
   switch (expr.kind) {
@@ -722,16 +1024,17 @@ IRBuilder::VecValue IRBuilder::buildValue(const Expr& expr) {
       auto cb = _config.constBindings.find(expr.name);
       if (cb != _config.constBindings.end())
         return makeScalar(_module->createConst(cb->second));
-      auto lt = _vecLocalComps.find(expr.name);
-      if (lt != _vecLocalComps.end()) {
-        VecValue v = makeVector(lt->second);
-        return v;
+      if (const VecLocalBinding* b = findLocalVectorBinding(expr.name)) {
+        if (b->isVector) return makeVector(b->comps);
+        return makeScalar(varRef(expr.name));
       }
       if (_vectorVars.count(expr.name)) {
         DAGNode* base = varRef(expr.name);
         bool share = isReadOnlyRoot(expr.name);
         std::vector<DAGNode*> comps;
-        for (int i = 0; i < _vecDim; ++i) {
+        const int lanes = _vecDim > 0 ? _vecDim
+                                      : _module->getVar(expr.name)->vecDim;
+        for (int i = 0; i < lanes; ++i) {
           comps.push_back(_module->createArrayAccess(
               base, _module->createConst(i, std::to_string(i)), share));
         }
@@ -841,17 +1144,41 @@ IRBuilder::VecValue IRBuilder::valueArray(const Expr& expr) {
   if (base.vec) {
     if (expr.indices.size() == 1) {
       VecValue idx = buildValue(*expr.indices[0]);
-      if (idx.scalar && idx.scalar->kind == NodeKind::Constant) {
-        int i = static_cast<int>(idx.scalar->constVal);
-        if (i >= 0 && i < static_cast<int>(base.comps.size()))
+      if (idx.scalar && idx.scalar->kind == NodeKind::Constant &&
+          idx.scalar->symbol.empty()) {
+        const double dv = idx.scalar->constVal;
+        const int i = static_cast<int>(dv);
+        if (static_cast<double>(i) == dv && i >= 0 &&
+            i < static_cast<int>(base.comps.size()))
           return makeScalar(base.comps[i]);
+        throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX", expr.loc.line,
+                        expr.loc.col,
+                        "constant vector index is out of range"});
       }
+      // A vector local has no whole object to index: select its scalar lane.
+      // The condition is duplicated per lane, so a side-effecting index is
+      // rejected rather than evaluated more than once.
+      if (!base.base) {
+        if (!idx.scalar)
+          throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX", expr.loc.line,
+                          expr.loc.col,
+                          "vector local index is not a scalar"});
+        if (!isDuplicableExpr(*expr.indices[0]))
+          throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX", expr.loc.line,
+                          expr.loc.col,
+                          "index of a lowered vector local is duplicated "
+                          "across lanes and must be side-effect free"});
+        return makeScalar(selectVectorComponent(base.comps, idx.scalar));
+      }
+    } else if (!base.base) {
+      throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX", expr.loc.line,
+                      expr.loc.col,
+                      "lowered vector local supports one index"});
     }
-    // Non-constant index into a vector expression: keep `base[idx]` verbatim.
-    // A project pass may fold it later once the index becomes constant, and a
-    // lowered vector local `v[i]` is resolved once `i` is constant.
+    // Non-constant index into a vector object (a parameter or vector-producing
+    // call): keep `base[idx]` verbatim. A project pass may fold it later once
+    // the index becomes constant.
     result = base.base;
-    if (!result) result = varRef(rootName(*expr.base));
   } else {
     result = base.scalar;
   }
@@ -903,7 +1230,26 @@ DAGNode* IRBuilder::buildScalarCall(const Expr& expr) {
   }
   bool pure = isPureCallee(calleeText, isMemberCall);
   std::vector<DAGNode*> args;
-  for (const auto& arg : expr.callArgs) args.push_back(buildValue(*arg).scalar);
+  for (const auto& arg : expr.callArgs) {
+    if (!arg) continue;
+    VecValue v = buildValue(*arg);
+    if (v.vec) {
+      if (v.base) {
+        args.push_back(v.base);
+        continue;
+      }
+      const std::string root = rootName(*arg);
+      throw CSEError({"build", "CSE-BUILD-VECTOR-VALUE", arg->loc.line,
+                      arg->loc.col,
+                      "cannot pass lowered vector local '" +
+                          (root.empty() ? std::string("<expression>") : root) +
+                          "' as a call argument"});
+    }
+    if (!v.scalar)
+      throw CSEError({"build", "CSE-BUILD-EMPTY-EXPR", arg->loc.line,
+                      arg->loc.col, "empty call argument expression"});
+    args.push_back(v.scalar);
+  }
   return _module->createCall(callee, args, pure);
 }
 

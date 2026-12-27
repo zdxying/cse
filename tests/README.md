@@ -143,9 +143,13 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   纯条件仍可共享）、
   `verify_loop_counter_kind`（double/float/unsigned/size_t 计数器的算术保持声明类型，
   `auto t = i` 保持推导类型；unsigned 与负常量比较时保留循环）、
-  `verify_lattice_resolve`（插件级 D2Q9/D3Q19 常量表与 `vectorLocalName`，无需 FreeLB checkout）、
+  `verify_lattice_resolve`（插件级 D2Q9/D3Q19 常量表、`vectorLocalName` 钩子（常量索引
+  `v[1]→v_1`、无钩子保留 `v[1]`），以及局部 `Vector<T, LatSet::d> u{}` 的逐 lane 初始化、
+  复合赋值/除法、参数回写与运行时索引 lane 选择；向量引用局部变量保持别名、分量名避开
+  源码名、整体实参和自引用索引被拒绝，无需 FreeLB checkout）、
   `verify_csegen`（未知 `--lattice`、namespace 区域、using-only 区域、未建模顶层、零特化
-  必须失败且不写文件；coverage 计数须等于实际特化数）、
+  必须失败且不写文件；coverage 计数须等于实际特化数；`moment.h` 局部向量须逐 lane 发射、
+  不得出现标量广播 `u = u ...`；宿主 `CELL` 别名须转发 `POPPOLICY` 且无 #842 pragma）、
   `verify_licm`（不变量提升的安全门：深纯 + 无副作用 + 可投机 + 不读循环内写/声明名；
   直接驱动 `LICMPass`，并检查幂等、效果保持与 `crossesStatements` 声明），
   `verify_member_receiver`（成员调用 receiver 读依赖与“无写时仍共享”形状检查），
@@ -201,7 +205,8 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
 9. 生成物可编译（每个夹具过 `g++ -fsyntax-only`，`features` / `cost_nested` 显式豁免）；
    `StmtIRKind` switch 穷举检查；源码分层检查（层间边按允许表判定，`src/` 不得 include `plugins/`）；
    公共/内部头与 umbrella 检查；跨进程确定性（全部夹具两进程逐字节比较）与 `--json` 解析检查。
-10. `csegen` 冒烟（`tests/csegen/*.h` → `.ur.h`，覆盖率 0 skip）、自赋值守卫、
+10. `csegen` 冒烟（`tests/csegen/*.h` → `.ur.h`，覆盖率 0 skip）、局部 `Vector u{}`
+    逐 lane 形状与宿主 `CELL` 别名转发 `POPPOLICY`、自赋值守卫、
     指令区域拒绝、未知 lattice/零特化/namespace 失败且不写文件、特化计数与实际
     发射一致、lattice resolver 表、`--cost` 报告。
 11. FreeLB（可选，需 checkout）：lattice 漂移守卫 + `.ur.h` 校验。

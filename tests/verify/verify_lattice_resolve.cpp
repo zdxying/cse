@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -165,18 +166,13 @@ std::string resolveWeight(const LatExpect& lat, int k) {
 // One pipeline run mirroring the generator: default stages, lattice resolve at
 // AfterUnroll, CounterProp at AfterAlgebra with (or without) the vector-local
 // naming hook. Returns the emitted body.
-std::string emitLoweredVectorLocal(const LatExpect& lat, bool withHook) {
+std::string runLoweredVectorPipeline(const LatExpect& lat,
+                                     const std::string& src, bool withHook) {
   cse::freelb::LatticeConfig latCfg{"LatSet", lat.name, lat.d, lat.q,
                                     1.0 / 3.0};
   cse::CSEConfig cfg = cse::freelb::createFreeLBConfig(latCfg);
   // The generator enables vector lowering for every shape except the CELL one.
   cfg.lowerVectors = true;
-  const std::string src =
-      "double f(const Vector<T, LatSet::d> &u, double &out) {"
-      " Vector<T, LatSet::d> v = u * 2.0;"
-      " for (unsigned int i = 0; i < LatSet::d; ++i) { out = out + v[i]; }"
-      " return out;"
-      "}";
   try {
     cse::Lexer lexer(src, cfg);
     std::vector<cse::Token> tokens = lexer.tokenize();
@@ -200,6 +196,113 @@ std::string emitLoweredVectorLocal(const LatExpect& lat, bool withHook) {
   } catch (const std::exception& e) {
     return std::string("<error: ") + e.what() + ">";
   }
+}
+
+std::string emitLoweredVectorLocal(const LatExpect& lat, bool withHook) {
+  const std::string src =
+      "double f(const Vector<T, LatSet::d> &u, double &out) {"
+      " Vector<T, LatSet::d> v = u * 2.0;"
+      " for (unsigned int i = 0; i < LatSet::d; ++i) { out = out + v[i]; }"
+      " return out;"
+      "}";
+  return runLoweredVectorPipeline(lat, src, withHook);
+}
+
+std::string emitLocalVectorAccum(const LatExpect& lat) {
+  const std::string src =
+      "double f(const Vector<T, LatSet::d> &a, const T rho,"
+      " Vector<T, LatSet::d> &out) {"
+      " Vector<T, LatSet::d> u{};"
+      " u += a * 2.0;"
+      " u /= rho;"
+      " out = u;"
+      " return u[0];"
+      "}";
+  return runLoweredVectorPipeline(lat, src, /*withHook=*/true);
+}
+
+std::string emitLocalVectorDynamicIndex(const LatExpect& lat) {
+  const std::string src =
+      "double g(const Vector<T, LatSet::d> &a, unsigned int k, const T f,"
+      " Vector<T, LatSet::d> &out) {"
+      " Vector<T, LatSet::d> u{};"
+      " u += a;"
+      " u[k] += f * T{0.5};"
+      " out[k] = u[k];"
+      " return u[0];"
+      "}";
+  return runLoweredVectorPipeline(lat, src, /*withHook=*/true);
+}
+
+std::string emitVectorReferenceLocal(const LatExpect& lat) {
+  const std::string src =
+      "double r(Vector<T, LatSet::d> &src) {"
+      " Vector<T, LatSet::d> &u = src;"
+      " u[0] += 1.0;"
+      " return u[0] + src[0];"
+      "}";
+  return runLoweredVectorPipeline(lat, src, /*withHook=*/true);
+}
+
+std::string emitLocalVectorNameCollision(const LatExpect& lat) {
+  const std::string src =
+      "double c(double u_0) {"
+      " Vector<T, LatSet::d> u{};"
+      " u[0] += 1.0;"
+      " return u[0] + u_0;"
+      "}";
+  return runLoweredVectorPipeline(lat, src, /*withHook=*/true);
+}
+
+std::string emitLocalVectorCallArgument(const LatExpect& lat) {
+  const std::string src =
+      "double p() {"
+      " Vector<T, LatSet::d> u{};"
+      " u[0] += 1.0;"
+      " return consume(u);"
+      "}";
+  return runLoweredVectorPipeline(lat, src, /*withHook=*/true);
+}
+
+std::string emitLocalVectorSelfIndex(const LatExpect& lat) {
+  const std::string src =
+      "double s() {"
+      " Vector<T, LatSet::d> u{};"
+      " u[1] = 2.0;"
+      " u[u[0]] = 1.0;"
+      " return u[0] + u[1];"
+      "}";
+  return runLoweredVectorPipeline(lat, src, /*withHook=*/true);
+}
+
+// CounterProp maps a constant ArrayAccess on a lowered vector local (`v[1]`) to
+// its component scalar (`v_1`) only when the hook is supplied. Build that IR
+// directly so the hook contract stays pinned independent of how the builder
+// chooses to emit local-vector indexing.
+std::string emitConstantArrayIndexHook(const LatExpect& lat, bool withHook) {
+  cse::freelb::LatticeConfig latCfg{"LatSet", lat.name, lat.d, lat.q,
+                                    1.0 / 3.0};
+  cse::CSEConfig cfg = cse::freelb::createFreeLBConfig(latCfg);
+  cse::IRModule mod;
+  auto block = std::make_unique<cse::BlockIR>();
+  for (int i = 0; i < lat.d; ++i) {
+    auto d = std::make_unique<cse::VarDeclIR>();
+    d->type = "double";
+    d->name = "v_" + std::to_string(i);
+    d->init = mod.createConst(i + 1.0);
+    block->stmts.push_back(std::move(d));
+  }
+  auto assign = std::make_unique<cse::AssignIR>();
+  assign->target = "out";
+  assign->value = mod.createArrayAccess(
+      mod.getVar("v"), mod.createConst(1, "1"), /*shareable=*/false);
+  block->stmts.push_back(std::move(assign));
+  mod.body = std::move(block);
+  auto pass = cse::createCounterPropPass(withHook ? cfg.vectorLocalName
+                                                  : nullptr);
+  pass->run(mod);
+  cse::CodeGen codegen;
+  return codegen.generateBody(mod, 2);
 }
 
 bool has(const std::string& hay, const std::string& needle) {
@@ -242,10 +345,22 @@ int main() {
            cfg.vectorLocalName ? cfg.vectorLocalName("u_value", 2) : "<unset>");
   }
 
-  // With the hook, a lowered vector local indexed by a constant is renamed to
-  // its component scalar; without it the same pipeline leaves `v[1]`. The
-  // generator passes the hook (ur_emit.cpp, `createCounterPropPass`), so this is
-  // the difference between `v_1` and `v[1]` in the emitted `.ur.h`.
+  // With the hook, a constant-index ArrayAccess on a lowered vector local is
+  // renamed to its component scalar; without it the same IR leaves `v[1]`.
+  // The generator passes the hook (ur_emit.cpp, `createCounterPropPass`), so
+  // this is the difference between `v_1` and `v[1]` in the emitted `.ur.h`.
+  for (const auto& lat : kSets) {
+    const std::string with = emitConstantArrayIndexHook(lat, /*withHook=*/true);
+    expect((std::string(lat.name) + " CounterProp hook resolves v[1] -> v_1").c_str(),
+           has(with, "out = v_1;") && !has(with, "v[1]"), with);
+    const std::string without =
+        emitConstantArrayIndexHook(lat, /*withHook=*/false);
+    expect((std::string(lat.name) + " without the hook the index stays v[1]").c_str(),
+           has(without, "out = v[1];"), without);
+  }
+
+  // A loop-indexed local vector still resolves component-wise once the loop
+  // unrolls, with or without the hook.
   for (const auto& lat : kSets) {
     const std::string with = emitLoweredVectorLocal(lat, /*withHook=*/true);
     std::string problems;
@@ -254,11 +369,92 @@ int main() {
       if (!has(with, want)) problems = "missing " + want;
     }
     if (has(with, "v[")) problems = "an index survived as v[...]";
-    expect((std::string(lat.name) + " lowered vector local resolves via hook").c_str(),
+    expect((std::string(lat.name) + " loop-indexed vector local resolves").c_str(),
            problems.empty(), problems + "\n" + with);
     const std::string without = emitLoweredVectorLocal(lat, /*withHook=*/false);
-    expect((std::string(lat.name) + " without the hook the index stays v[1]").c_str(),
-           has(without, "v[1]"), without);
+    expect((std::string(lat.name) + " local vector resolves without the hook").c_str(),
+           !has(without, "v["), without);
+  }
+
+  // Local `Vector u{}` declarations lower per lane: scalar `{}` initialization
+  // broadcasts to every lane, compound assignment and division are per
+  // component, and assigning the local to a parameter writes every lane.
+  for (const auto& lat : kSets) {
+    const std::string out = emitLocalVectorAccum(lat);
+    std::string problems;
+    if (has(out, "Vector<T , LatSet :: d > u =") || has(out, "> u = 0"))
+      problems = "local vector was not lowered";
+    else if (has(out, "u = u +") || has(out, "u = u /"))
+      problems = "scalar-broadcast vector assignment survived";
+    for (int i = 0; i < lat.d && problems.empty(); ++i) {
+      if (!has(out, "out[" + std::to_string(i) + "] ="))
+        problems = "missing out[" + std::to_string(i) + "] assignment";
+    }
+    expect((std::string(lat.name) + " local Vector u{} lowers per lane").c_str(),
+           problems.empty(), problems + "\n" + out);
+  }
+
+  // A runtime index into a lowered vector local selects/updates one lane
+  // instead of leaving an undeclared `u[k]` behind.
+  for (const auto& lat : kSets) {
+    const std::string out = emitLocalVectorDynamicIndex(lat);
+    std::string problems;
+    if (has(out, "u[k]")) problems = "undeclared local vector index survived";
+    else if (!has(out, "k == 0") ||
+             !has(out, "k == " + std::to_string(lat.d - 1)))
+      problems = "lane selector missing";
+    expect((std::string(lat.name) + " dynamic local-vector index selects lanes").c_str(),
+           problems.empty(), problems + "\n" + out);
+  }
+
+  // A local reference to a vector is another name for caller storage: it must
+  // not be lowered into per-lane copies (the write would stay on the copy).
+  for (const auto& lat : kSets) {
+    const std::string out = emitVectorReferenceLocal(lat);
+    const std::string problems =
+        has(out, "& u = src;") && has(out, "u[0] += 1.0;") &&
+                has(out, "u[0]") && has(out, "src[0]")
+            ? ""
+            : "reference local was copied or its store dropped";
+    expect((std::string(lat.name) + " vector reference local stays an alias").c_str(),
+           problems.empty(), problems + "\n" + out);
+  }
+
+  // Synthetic component names avoid reserved source spellings and never enter
+  // the source-name scopes: a parameter `u_0` keeps meaning the parameter.
+  for (const auto& lat : kSets) {
+    const std::string out = emitLocalVectorNameCollision(lat);
+    const std::string problems =
+        has(out, "return u_0 + ") && has(out, "u_0_1") &&
+                !has(out, "u_0__s")
+            ? ""
+            : "component name captured or collided with source u_0";
+    expect((std::string(lat.name) + " vector component name avoids source names").c_str(),
+           problems.empty(), problems + "\n" + out);
+  }
+
+  // A lowered vector local has no whole object to pass; reject with a
+  // diagnosable error instead of building a DAG with a null call operand.
+  for (const auto& lat : kSets) {
+    const std::string out = emitLocalVectorCallArgument(lat);
+    const std::string problems =
+        has(out, "<error:") && has(out, "lowered vector local")
+            ? ""
+            : "passing a lowered local vector to a call was not rejected";
+    expect((std::string(lat.name) + " lowered local vector call arg rejected").c_str(),
+           problems.empty(), problems + "\n" + out);
+  }
+
+  // Duplicating a runtime index across lane updates is unsafe when the index
+  // reads the vector being updated (lane 0 changes the value lane 1 tests).
+  for (const auto& lat : kSets) {
+    const std::string out = emitLocalVectorSelfIndex(lat);
+    const std::string problems =
+        has(out, "<error:") && has(out, "vector being updated")
+            ? ""
+            : "self-referential vector index was accepted";
+    expect((std::string(lat.name) + " self-referential vector index rejected").c_str(),
+           problems.empty(), problems + "\n" + out);
   }
 
   if (failures != 0) {

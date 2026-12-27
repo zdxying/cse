@@ -2323,8 +2323,8 @@ mkdir -p "$WORK/csegen_verify"
 "$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" -I"$ROOT/plugins/freelb" \
   "$VERIFY/verify_csegen.cpp" \
   "$ROOT/bin/libcse_freelb.a" "$ROOT/bin/libcse.a" -o "$WORK/v_csegen"
-"$WORK/v_csegen" "$CSEGEN_DIR/force.h" "$WORK/csegen_verify" \
-  | grep -q "ALL CSEGEN CHECKS PASSED"
+"$WORK/v_csegen" "$CSEGEN_DIR/force.h" "$CSEGEN_DIR/moment.h" \
+  "$WORK/csegen_verify" | grep -q "ALL CSEGEN CHECKS PASSED"
 echo "ok    csegen fail-fast + coverage contract"
 
 # --cost measures the emitted pipeline and must report a total.

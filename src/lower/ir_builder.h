@@ -87,6 +87,34 @@ class IRBuilder {
   // unresolved is `AliasClass::Unknown` (conservative).
   AliasClass classifyType(const std::string& type) const;
 
+  // A local project vector declaration (`Vector<T,N> u{};`). Recognised from
+  // the declared type, not from the initializer, so an empty / scalar
+  // initializer still lowers to one scalar local per lane. Reference, pointer
+  // and array spellings are excluded: they name other storage, not a private
+  // value object.
+  bool isVectorDeclType(const std::string& type) const;
+  int vectorDeclLanes(const std::string& type) const;
+
+  // One scope's lowered-local bindings. A scalar declaration is recorded too,
+  // so an inner `double u;` shadows an outer vector `u` (or a vector
+  // parameter) instead of being read as that vector.
+  struct VecLocalBinding {
+    bool isVector = false;
+    std::vector<DAGNode*> comps;
+  };
+  const VecLocalBinding* findLocalVectorBinding(const std::string& name) const;
+  void bindLocalVector(const std::string& name, bool isVector,
+                       std::vector<DAGNode*> comps = {});
+
+  // True when duplicating this expression (per-lane lvalue/index) cannot change
+  // its side effects. Reads through a pure project accessor are allowed; calls
+  // must be classified pure by the same rules as the builder.
+  bool isDuplicableExpr(const Expr& expr) const;
+
+  // Select one lane of a lowered vector by a runtime index (`u[k]`).
+  DAGNode* selectVectorComponent(const std::vector<DAGNode*>& comps,
+                                 DAGNode* index) const;
+
   // True for builtin scalar/pointer/array spellings (through typeAliases),
   // false for valueTypeNames/vectors, references and unresolved spellings.
   bool isTriviallyDeletableType(const std::string& type) const;
@@ -123,7 +151,8 @@ class IRBuilder {
   // Vector lowering state (only used when config.lowerVectors is set).
   int _vecDim = 0;
   std::unordered_set<std::string> _vectorVars;
-  std::unordered_map<std::string, std::vector<DAGNode*>> _vecLocalComps;
+  std::vector<std::unordered_map<std::string, VecLocalBinding>>
+      _vecLocalScopes;
 };
 
 }  // namespace cse

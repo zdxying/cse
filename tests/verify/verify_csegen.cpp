@@ -15,7 +15,12 @@
 //     undercounts force.h (its TLatSetD struct emits one specialization per
 //     spatial component).
 //
-// Usage: v_csegen <tests/csegen/force.h> <scratch-dir>
+// It also pins the generated `moment.h` local-vector shape: a
+// `Vector<T, LatSet::d> u{};` accumulator must be emitted per component, never
+// as a scalar-broadcast `u = u + ...`, and the host `CELL` alias must forward
+// POPPOLICY so the specialisation pattern stays deducible on both passes.
+//
+// Usage: v_csegen <tests/csegen/force.h> <tests/csegen/moment.h> <scratch-dir>
 // Build (one command, wrapped here for the 90-column limit):
 //   g++ -std=c++17 -O2 -Isrc -Iplugins/freelb tests/verify/verify_csegen.cpp
 //       bin/libcse_freelb.a bin/libcse.a -o v_csegen
@@ -116,14 +121,38 @@ void expectRefusal(const char* what, const Run& r, const std::string& output,
 
 }  // namespace
 
+// The definition block for one emitted specialisation (up to its closing
+// `};`), so a check sees only that struct's body.
+std::string structBody(const std::string& text, const std::string& marker) {
+  size_t pos = text.find(marker);
+  if (pos == std::string::npos) return "";
+  size_t end = text.find("\n};\n", pos);
+  if (end == std::string::npos) end = text.size();
+  return text.substr(pos, end - pos);
+}
+
+// The full line holding `needle`, preserving indentation.
+std::string lineWith(const std::string& text, const std::string& needle) {
+  size_t pos = text.find(needle);
+  if (pos == std::string::npos) return "";
+  size_t beg = text.rfind('\n', pos);
+  beg = (beg == std::string::npos) ? 0 : beg + 1;
+  size_t end = text.find('\n', pos);
+  if (end == std::string::npos) end = text.size();
+  return text.substr(beg, end - beg);
+}
+
 int main(int argc, char** argv) {
-  if (argc != 3) {
-    std::fprintf(stderr, "usage: %s <tests/csegen/force.h> <scratch-dir>\n",
+  if (argc != 4) {
+    std::fprintf(stderr,
+                 "usage: %s <tests/csegen/force.h> <tests/csegen/moment.h> "
+                 "<scratch-dir>\n",
                  argv[0]);
     return 2;
   }
   const std::string fixture = argv[1];
-  const std::string dir = argv[2];
+  const std::string momentFixture = argv[2];
+  const std::string dir = argv[3];
   // The cases need basenames `moment.h` / `equilibrium.h` / `force.h` (that is
   // how the generator picks the include and namespace), so they get a scratch
   // directory of their own rather than the harness's shared work dir.
@@ -242,6 +271,48 @@ int main(int argc, char** argv) {
                   "using declaration inside a //@cse region",
                   "a dropped alias is not success");
     std::remove(input.c_str());
+  }
+
+  // 6b. moment.h's local `Vector<T, LatSet::d> u{};` accumulation must lower
+  //     per lane. The regression it pins: an empty brace initializer parsed as
+  //     scalar 0, so `u` was never bound as a vector local and the generated
+  //     code emitted scalar-broadcast `Vector<...> u = 0; ... u = u + fk;`
+  //     (every lane equal). Check D2Q9 only: both lanes must be written from
+  //     separate component expressions, and a symbolic element update must
+  //     select the lane rather than leave an undeclared `u[...]`.
+  {
+    const std::string output = dir + "/csegen_moment.ur.h";
+    std::remove(output.c_str());
+    cse::freelb::UrGenerateOptions opts;
+    opts.lattices = {"D2Q9"};
+    Run r = runGenerator(momentFixture, output, opts);
+    const std::string text = readFile(output);
+    expect("moment.h local-vector fixture generates", r.ok, r.err);
+    expect("no scalar-broadcast vector local declaration",
+           !contains(text, "> u = 0;") && !contains(text, " u = u "),
+           "found a scalar-broadcast `Vector u = 0` / `u = u ...`");
+    const std::string uimpl =
+        structBody(text, "struct UImpl<CELL<T, D2Q9<T>");
+    expect("UImpl writes each velocity lane separately",
+           contains(uimpl, "u_value[0] =") &&
+               contains(uimpl, "u_value[1] =") &&
+               !contains(uimpl, "u_value = u;") &&
+               lineWith(uimpl, "u_value[0] =") !=
+                   lineWith(uimpl, "u_value[1] ="),
+           uimpl.substr(0, 800));
+    const std::string scalarForce =
+        structBody(text, "struct forceUImpl<CELL<T, D2Q9<T>");
+    expect("local vector element update selects a lane",
+           contains(scalarForce, "ForceScheme::scalardir == 0") &&
+               contains(scalarForce, "ForceScheme::scalardir == 1") &&
+               !contains(scalarForce, "u[ForceScheme::scalardir]"),
+           scalarForce.substr(0, 800));
+    expect("host CELL alias forwards POPPOLICY",
+           contains(text, "using CELL = Cell<T, LatSet, TypePack, POPPOLICY>;") &&
+               !contains(text, "nv_diag_suppress 842") &&
+               !contains(text, "nv_diag_default 842"),
+           "host alias dropped POPPOLICY or kept the obsolete #842 pragma");
+    std::remove(output.c_str());
   }
 
   // 6. Regions that parse but contain no struct at all (a free function) emit
