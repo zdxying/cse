@@ -49,48 +49,52 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  const CSEConfig cfg = aggressive();
+  CSEConfig noAliasCfg = aggressive();
+  noAliasCfg.noAlias = true;
+  const std::vector<CSEConfig> profiles = {aggressive(), noAliasCfg};
 
   std::map<std::string, int> runs;      // pass -> functions it ran on
   std::map<std::string, int> changed;   // pass -> functions it changed
   std::set<std::string> nonPreserving;  // passes declaring preservesEffects()==false
   std::set<std::string> crossStmt;      // passes declaring crossesStatements()==true
 
-  for (int ai = 1; ai < argc; ++ai) {
-    bool ok = false;
-    std::string source = readFile(argv[ai], ok);
-    if (!ok) {
-      std::fprintf(stderr, "cannot read %s\n", argv[ai]);
-      return 2;
-    }
-    for (const auto& r : RegionExtractor().extract(source)) {
-      // A directive region is passed through by the driver, so no pass ever
-      // sees it; counting it here would be counting a pipeline that never runs.
-      if (r.hasDirectives) continue;
-      std::vector<Token> tokens;
-      Parser::ParseResult res;
-      try {
-        Lexer lexer(r.code, cfg);
-        tokens = lexer.tokenize();
-        Parser parser(tokens, cfg);
-        res = parser.parseAll();
-      } catch (const std::exception&) {
-        continue;  // unparseable region: not this oracle's concern
+  for (const CSEConfig& cfg : profiles) {
+    for (int ai = 1; ai < argc; ++ai) {
+      bool ok = false;
+      std::string source = readFile(argv[ai], ok);
+      if (!ok) {
+        std::fprintf(stderr, "cannot read %s\n", argv[ai]);
+        return 2;
       }
-      for (const auto& f : res.functions) {
-        IRModule mod;
-        IRBuilder builder(&mod, cfg);
-        builder.buildFunction(*f);
+      for (const auto& r : RegionExtractor().extract(source)) {
+        // A directive region is passed through by the driver, so no pass ever
+        // sees it; counting it here would be counting a pipeline that never runs.
+        if (r.hasDirectives) continue;
+        std::vector<Token> tokens;
+        Parser::ParseResult res;
+        try {
+          Lexer lexer(r.code, cfg);
+          tokens = lexer.tokenize();
+          Parser parser(tokens, cfg);
+          res = parser.parseAll();
+        } catch (const std::exception&) {
+          continue;  // unparseable region: not this oracle's concern
+        }
+        for (const auto& f : res.functions) {
+          IRModule mod;
+          IRBuilder builder(&mod, cfg);
+          builder.buildFunction(*f);
 
-        auto pm = PassManager::createDefault(cfg, /*enableRecombine=*/true,
-                                            nullptr, nullptr);
-        for (const auto& pass : pm.passes()) {
-          const std::string before = dumpModule(mod);
-          pass->run(mod);
-          runs[pass->name()]++;
-          if (dumpModule(mod) != before) changed[pass->name()]++;
-          if (!pass->preservesEffects()) nonPreserving.insert(pass->name());
-          if (pass->crossesStatements()) crossStmt.insert(pass->name());
+          auto pm = PassManager::createDefault(cfg, /*enableRecombine=*/true,
+                                              nullptr, nullptr);
+          for (const auto& pass : pm.passes()) {
+            const std::string before = dumpModule(mod);
+            pass->run(mod);
+            runs[pass->name()]++;
+            if (dumpModule(mod) != before) changed[pass->name()]++;
+            if (!pass->preservesEffects()) nonPreserving.insert(pass->name());
+            if (pass->crossesStatements()) crossStmt.insert(pass->name());
+          }
         }
       }
     }
@@ -135,7 +139,8 @@ int main(int argc, char** argv) {
   // (FreeLB injects it at the AfterAlgebra stage), so it never appears in
   // `pm.passes()` here; its declaration is pinned by verify_counter_prop.
   const std::set<std::string> crossExpected = {"CSE", "LICM", "LoopUnroll",
-                                               "Cleanup", "dce", "value-prop"};
+                                               "LoopTargetLocalize", "Cleanup",
+                                               "dce", "value-prop"};
   if (crossStmt != crossExpected) {
     std::printf("FAIL  cross-statement contract changed: declaring = {");
     for (const auto& n : crossStmt) std::printf("%s ", n.c_str());

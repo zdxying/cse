@@ -76,6 +76,7 @@ INTERNAL = {
     "passes/dce.h",
     "passes/expr_recomb.h",
     "passes/licm.h",
+    "passes/loop_target_localize.h",
     "passes/loop_unroll.h",
     "passes/reassociate.h",
     "passes/value_prop.h",

@@ -325,12 +325,16 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
 是 `AfterUnroll` / `AfterAlgebra` 两个插件阶段的旧称，阶段表见「插件注入」）：
 
 ```
-LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra]
-  → [Reassociate] → LICM → CSEPass → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
+[LoopTargetLocalize] → LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify
+  → [PostAlgebra] → [Reassociate] → LICM → CSEPass
+  → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
 ```
+
+方括号中的 `LoopTargetLocalize` 仅在 `noAlias` 许可下接线。
 
 | Pass | 功能 |
 |------|------|
+| **LoopTargetLocalize** | 仅 `noAlias`：把循环内对引用参数/向量 lane 的自更新局部化为私有累加器，循环后一次性写回；保留原运算顺序，拒绝别名读取、impure call、循环控制与不支持的形状 |
 | **LoopUnroll** | `for (i=0; i<N; ++i)` 展开为 N 条语句，并内联/改名循环体局部变量 |
 | **Resolve** | 插件 Pass（`PipelineStage::AfterUnroll`）：解析 `latset::c/w` 为常量/点积（FreeLB） |
 | **ConstantFold** | 编译期计算常量表达式 |

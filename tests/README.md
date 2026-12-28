@@ -44,6 +44,7 @@
 | `loop_callee_local` | 循环体局部的函数指针 callee 被改名会让 `--verify` 误报 dropped effect；循环必须保持 | 形状检查（`run_tests.sh`）+ 扫描 oracle | — |
 | `loop_unroll_semantics` | 复合算子丢失、load 被移过 store | `verify_loop_unroll_semantics` (+`_safe`) | default / `-s` |
 | `licm` | 保留循环中的不变量提升；`1/k`、循环内写、循环内局部变量不得提升 | `verify_licm` | default / `-s` / `-r` |
+| `loop_target_localize` | noAlias 下把引用参数循环自更新局部化为私有累加器并一次性写回；非自更新/store、全局读、局部指针别名、impure 调用、break 均拒绝 | `verify_loop_promotion` + 扫描 oracle（noAlias pass 契约点火） | — |
 | `value_prop_chain` | 平凡局部链内联后留下悬垂引用 | `verify_value_prop_chain` (+`_safe`) | default / `-s` |
 | `cleanup_store_index` | 仅作 store 下标的声明被删 | `verify_cleanup_store_index` (+`_safe`) | default / `-s` |
 | `cleanup_nested` | 嵌套块（`if`/`for`）内的死声明、自赋值须被清理 | `verify_cleanup_nested` (+`_safe`) + 形状检查 | default / `-s` |
@@ -96,10 +97,11 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   多数在 default 与 `-s` 两档各编译一次（`_safe` 变体，用 `-I` 指向该档输出目录）。
 - **扫描 oracle**（5 个）：遍历 `tests/fixtures/*.cpp`，逐区域判结构性质，不依赖具体缺陷。
   幂等 oracle 跑 conservative、aggressive、aggressive+recombine 三档；效果保持与 IR 不变量
-  跑 aggressive 的 recombine=false/true；pass 契约跑 aggressive+recombine；round-trip 不跑
-  pass，profile 无关。四个 oracle 还断言跳过上限（pass 契约只查非空；floor/cap：round-trip 271/11、
+  跑 aggressive 的 recombine=false/true；pass 契约跑 aggressive+recombine 以及
+  aggressive+noAlias（让仅由 `noAlias` 接线的 `LoopTargetLocalize` 也须点火）；
+  round-trip 不跑 pass，profile 无关。四个 oracle 还断言跳过上限（pass 契约只查非空；floor/cap：round-trip 271/11、
   ir-idempotence 780/33、effect-preservation 260/11、ir-invariants 260/11；当前实测
-  311/11、900/33、300/11、300/11），全跳过或空输入都会失败。
+  314/11、909/33、303/11、303/11），全跳过或空输入都会失败。
 - **库级**：`verify_config`（`CSEConfig` 契约，CLI 够不到的开关）、`verify_builder_guards`
   （空语句槽位的 builder 守卫，parser 保证不可达）、`verify_counter_prop`（`CounterPropPass`
   的嵌套作用域 copy-in 种子、幂等与效果保持：CLI 不注入该 Pass，故直接驱动它；判别循环自写计数器
@@ -143,6 +145,8 @@ token 串做主算子普查，不读取该夹具。`pp_directives` 未登记成�
   纯条件仍可共享）、
   `verify_loop_counter_kind`（double/float/unsigned/size_t 计数器的算术保持声明类型，
   `auto t = i` 保持推导类型；unsigned 与负常量比较时保留循环）、
+  `verify_loop_promotion`（`LoopTargetLocalizePass`：noAlias 下标量/向量 lane 循环目标
+  局部化、声明/写回顺序、多目标、向量 lane、安全拒绝条件、管线门控与幂等）、
   `verify_lattice_resolve`（插件级 D2Q9/D3Q19 常量表、`vectorLocalName` 钩子（常量索引
   `v[1]→v_1`、无钩子保留 `v[1]`），以及局部 `Vector<T, LatSet::d> u{}` 的逐 lane 初始化、
   复合赋值/除法、参数回写与运行时索引 lane 选择；向量引用局部变量保持别名、分量名避开

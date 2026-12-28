@@ -146,6 +146,15 @@ int main() {
           "LICM", "CSE", "ExprRecombine", "AlgebraicSimplify", "AfterCSEProbe",
           "value-prop", "dce", "Cleanup"});
 
+  // i. The noAlias licence wires the loop target-localization pass before
+  //    LoopUnroll; all other defaults stay unchanged.
+  cse::CSEConfig noAlias = conservative;
+  noAlias.noAlias = true;
+  expect("i. conservative + noAlias",
+         cse::PassManager::createDefault(noAlias, false),
+         {"LoopTargetLocalize", "LoopUnroll", "constant-fold",
+          "AlgebraicSimplify", "LICM", "CSE", "value-prop", "dce", "Cleanup"});
+
   std::printf(failures == 0 ? "\nALL PIPELINE-ORDER CHECKS PASSED\n"
                             : "\n%d PIPELINE-ORDER CHECK(S) FAILED\n",
               failures);

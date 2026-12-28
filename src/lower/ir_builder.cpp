@@ -1,5 +1,7 @@
 #include "ir_builder.h"
 
+#include <cmath>
+
 #include "../ir/location.h"
 
 #include "../frontend/diagnostics.h"
@@ -225,6 +227,16 @@ void collectVars(const Expr& e, std::unordered_set<std::string>& out) {
     if (i) collectVars(*i, out);
   for (const auto& a : e.callArgs)
     if (a) collectVars(*a, out);
+}
+
+bool constLaneIndex(const DAGNode* n, long long& out) {
+  if (!n || n->kind != NodeKind::Constant || !n->symbol.empty()) return false;
+  constexpr double kLongLongLimit = 9223372036854775808.0;
+  const double v = n->constVal;
+  if (!std::isfinite(v) || v != std::trunc(v)) return false;
+  if (v < -kLongLongLimit || v >= kLongLongLimit) return false;
+  out = static_cast<long long>(v);
+  return true;
 }
 
 bool exprMentionsName(const Expr& e, const std::string& name) {
@@ -802,12 +814,11 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
             }
             if (idxVal.scalar->kind == NodeKind::Constant &&
                 idxVal.scalar->symbol.empty()) {
-              const double dv = idxVal.scalar->constVal;
-              const int i = static_cast<int>(dv);
-              if (static_cast<double>(i) == dv && i >= 0 &&
-                  static_cast<size_t>(i) < lb->comps.size()) {
+              long long i = 0;
+              if (constLaneIndex(idxVal.scalar, i) &&
+                  i >= 0 && static_cast<size_t>(i) < lb->comps.size()) {
                 auto assign = std::make_unique<AssignIR>();
-                assign->target = lb->comps[i]->name;
+                assign->target = lb->comps[static_cast<size_t>(i)]->name;
                 assign->value = rhsVal.scalar;
                 if (compound != OpCode::Assign) assign->compoundOp = compound;
                 return assign;
@@ -1151,11 +1162,10 @@ IRBuilder::VecValue IRBuilder::valueArray(const Expr& expr) {
       VecValue idx = buildValue(*expr.indices[0]);
       if (idx.scalar && idx.scalar->kind == NodeKind::Constant &&
           idx.scalar->symbol.empty()) {
-        const double dv = idx.scalar->constVal;
-        const int i = static_cast<int>(dv);
-        if (static_cast<double>(i) == dv && i >= 0 &&
-            i < static_cast<int>(base.comps.size()))
-          return makeScalar(base.comps[i]);
+        long long i = 0;
+        if (constLaneIndex(idx.scalar, i) && i >= 0 &&
+            static_cast<size_t>(i) < base.comps.size())
+          return makeScalar(base.comps[static_cast<size_t>(i)]);
         throw CSEError({"build", "CSE-BUILD-VECTOR-INDEX", expr.loc.line,
                         expr.loc.col,
                         "constant vector index is out of range"});

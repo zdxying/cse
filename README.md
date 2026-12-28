@@ -42,8 +42,9 @@ double compute(double a, double b, double c, double d, double e) {
 ## Pipeline
 
 ```
-LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify → [PostAlgebra]
-  → [Reassociate] → LICM → CSEPass → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
+[LoopTargetLocalize] → LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify
+  → [PostAlgebra] → [Reassociate] → LICM → CSEPass
+  → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
 ```
 
 Bracketed passes are optional or gated by configuration. Plugins insert at

@@ -9,6 +9,7 @@
 #include "dce.h"
 #include "expr_recomb.h"
 #include "licm.h"
+#include "loop_target_localize.h"
 #include "loop_unroll.h"
 #include "reassociate.h"
 #include "value_prop.h"
@@ -33,6 +34,11 @@ PipelineBuilder::PipelineBuilder(const CSEConfig& config, bool enableRecombine) 
     _steps.push_back(Step{/*gap=*/true, stage, nullptr});
   };
 
+  // Localize loop-carried reference updates before unrolling: the pass needs
+  // the loop structure and only fires under the noAlias licence.
+  if (!crossAliasable) {
+    base(createLoopTargetLocalizePass(config, crossAliasable));
+  }
   base(createLoopUnrollPass(64, crossAliasable));
   gap(PipelineStage::AfterUnroll);
   base(createConstantFoldPass());

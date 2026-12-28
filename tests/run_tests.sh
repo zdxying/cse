@@ -1330,6 +1330,14 @@ echo "=== LICM safety ==="
 "$WORK/v_licm" | grep -q "ALL LICM CHECKS PASSED"
 echo "ok    LICM invariants (speculation, write set, body-local scope)"
 
+# LoopTargetLocalize is wired only under noAlias; drive it through the library
+# for shape, safety rejection, pipeline gating and idempotence.
+echo "=== loop target localization ==="
+"$CXX" $EXTRA_CXXFLAGS -std=c++17 -O2 -I"$ROOT/src" \
+  "$VERIFY/verify_loop_promotion.cpp" "$ROOT/bin/libcse.a" -o "$WORK/v_loop_promotion"
+"$WORK/v_loop_promotion" | grep -q "ALL LOOP-PROMOTION CHECKS PASSED"
+echo "ok    loop target localization"
+
 # CounterPropPass is only injected as the post-algebra pass by the FreeLB
 # emitter, never by createDefault, so `bin/cse` cannot reach it -- its nested-
 # scope seeding is driven through the library like the config contract above.
