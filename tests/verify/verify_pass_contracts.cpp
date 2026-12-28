@@ -139,7 +139,8 @@ int main(int argc, char** argv) {
   // (FreeLB injects it at the AfterAlgebra stage), so it never appears in
   // `pm.passes()` here; its declaration is pinned by verify_counter_prop.
   const std::set<std::string> crossExpected = {"CSE", "LICM", "LoopUnroll",
-                                               "LoopTargetLocalize", "Cleanup",
+                                               "LoopTargetLocalize",
+                                               "ReadMaterialize", "Cleanup",
                                                "dce", "value-prop"};
   if (crossStmt != crossExpected) {
     std::printf("FAIL  cross-statement contract changed: declaring = {");

@@ -153,7 +153,8 @@ int main() {
   expect("i. conservative + noAlias",
          cse::PassManager::createDefault(noAlias, false),
          {"LoopTargetLocalize", "LoopUnroll", "constant-fold",
-          "AlgebraicSimplify", "LICM", "CSE", "value-prop", "dce", "Cleanup"});
+          "AlgebraicSimplify", "ReadMaterialize", "LICM", "CSE",
+          "value-prop", "dce", "Cleanup"});
 
   std::printf(failures == 0 ? "\nALL PIPELINE-ORDER CHECKS PASSED\n"
                             : "\n%d PIPELINE-ORDER CHECK(S) FAILED\n",

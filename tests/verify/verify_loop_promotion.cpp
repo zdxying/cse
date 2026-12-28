@@ -16,6 +16,7 @@
 #include "lower/ir_builder.h"
 #include "passes/loop_target_localize.h"
 #include "passes/pass_manager.h"
+#include "passes/read_materialize.h"
 
 namespace {
 
@@ -77,6 +78,22 @@ std::string runPass(const std::string& src, const cse::CSEConfig& cfg,
   cse::IRModule mod;
   if (!buildModule(src, cfg, mod)) return "<build error>";
   cse::LoopTargetLocalizePass pass(cfg, /*crossAliasable=*/!cfg.noAlias);
+  pass.run(mod);
+  if (twice) {
+    const std::string once = cse::dumpModule(mod);
+    pass.run(mod);
+    const std::string again = cse::dumpModule(mod);
+    if (once != again) return "<not idempotent>\n" + once + "\n---\n" + again;
+  }
+  cse::CodeGen cg;
+  return cg.generateBody(mod, 2);
+}
+
+std::string runReadPass(const std::string& src, const cse::CSEConfig& cfg,
+                        bool twice = false) {
+  cse::IRModule mod;
+  if (!buildModule(src, cfg, mod)) return "<build error>";
+  cse::ReadMaterializePass pass(cfg, /*crossAliasable=*/!cfg.noAlias);
   pass.run(mod);
   if (twice) {
     const std::string once = cse::dumpModule(mod);
@@ -298,6 +315,110 @@ int main() {
   const std::string impureOut = runPass(impureSrc, noAliasConfig());
   expect("impure call blocks localization", !has(impureOut, "_acc_"),
          impureOut);
+
+  // ReadMaterialize: hoist read-only array loads before an aliasable store.
+  const std::string readSrc =
+      "double f(const double* a, double* out) {"
+      " out[0] = 1.0;"
+      " double x = a[0];"
+      " out[1] = 2.0;"
+      " double y = a[1];"
+      " return x + y + out[0] + out[1];"
+      "}";
+  const std::string readOut = runReadPass(readSrc, noAliasConfig(), true);
+  const size_t load0 = readOut.find("_load_");
+  const size_t store0 = readOut.find("out[0] = 1.0;");
+  expect("read-only array loads materialize before aliasable stores",
+         load0 != std::string::npos && store0 != std::string::npos &&
+             load0 < store0 && readOut.find("a[0]") < store0 &&
+             readOut.find("a[1]") < store0 &&
+             readOut.find("a[0]") != std::string::npos &&
+             readOut.find("a[1]") != std::string::npos,
+         readOut);
+  expect("read materialization declares contract",
+         cse::ReadMaterializePass(noAliasConfig(), false).crossesStatements() &&
+             cse::ReadMaterializePass(noAliasConfig(), false).preservesEffects(),
+         "");
+  expect("conservative read-materialize pass is a no-op",
+         !has(runReadPass(readSrc, cse::CSEConfig{}), "_load_"), "");
+  expect("noAlias pipeline wires ReadMaterialize",
+         has(runPipeline(readSrc, noAliasConfig()), "_load_"), "");
+
+  const std::string sameRootSrc =
+      "double f(double* a, double* out) {"
+      " out[0] = 1.0;"
+      " a[0] = 2.0;"
+      " double x = a[1];"
+      " out[1] = x;"
+      " return x;"
+      "}";
+  expect("write to the load's own root blocks materialization",
+         !has(runReadPass(sameRootSrc, noAliasConfig()), "_load_"), "");
+
+  const std::string localPtrWriteSrc =
+      "double f(const double* a, double* p, double* out) {"
+      " double* q = p;"
+      " out[0] = 1.0;"
+      " q[0] = 2.0;"
+      " double x = a[0];"
+      " out[1] = x;"
+      " return x;"
+      "}";
+  expect("non-parameter alias write blocks materialization",
+         !has(runReadPass(localPtrWriteSrc, noAliasConfig()), "_load_"), "");
+
+  const std::string branchBoundarySrc =
+      "double f(const double* a, double* out, int k) {"
+      " out[0] = 1.0;"
+      " if (k) { out[1] = 2.0; }"
+      " double x = a[0];"
+      " out[2] = x;"
+      " return x;"
+      "}";
+  expect("control-flow boundary stops materialization",
+         !has(runReadPass(branchBoundarySrc, noAliasConfig()), "_load_"), "");
+
+  const std::string guardedTernarySrc =
+      "double f(const double* a, double* out, int k) {"
+      " out[0] = 1.0;"
+      " double x = k ? a[0] : 0.0;"
+      " return x + out[0];"
+      "}";
+  expect("guarded ternary load is not hoisted",
+         !has(runReadPass(guardedTernarySrc, noAliasConfig()), "_load_"), "");
+
+  const std::string guardedLogicalSrc =
+      "double f(const double* a, double* out, int k) {"
+      " out[0] = 1.0;"
+      " int r = k && (a[0] > 0.0);"
+      " return r + out[0];"
+      "}";
+  expect("guarded logical RHS load is not hoisted",
+         !has(runReadPass(guardedLogicalSrc, noAliasConfig()), "_load_"), "");
+
+  const std::string reusedAcrossStoreSrc =
+      "double f(const double* a, double* out) {"
+      " double x = a[0];"
+      " out[0] = 1.0;"
+      " double y = a[0];"
+      " return x + y + out[0];"
+      "}";
+  const std::string reusedOut =
+      runReadPass(reusedAcrossStoreSrc, noAliasConfig());
+  expect("load reused after a store is materialized once",
+         has(reusedOut, "_load_") &&
+             reusedOut.find("_load_") < reusedOut.find("out[0] = 1.0;"),
+         reusedOut);
+
+  const std::string declaredIndexSrc =
+      "double f(const double* a, double* out) {"
+      " out[0] = 1.0;"
+      " int i = 0;"
+      " double x = a[i];"
+      " return x;"
+      "}";
+  expect("load reading a run-local declaration is left alone",
+         !has(runReadPass(declaredIndexSrc, noAliasConfig()), "_load_"), "");
 
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);

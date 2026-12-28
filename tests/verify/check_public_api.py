@@ -78,6 +78,7 @@ INTERNAL = {
     "passes/licm.h",
     "passes/loop_target_localize.h",
     "passes/loop_unroll.h",
+    "passes/read_materialize.h",
     "passes/reassociate.h",
     "passes/value_prop.h",
 }

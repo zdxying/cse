@@ -326,11 +326,11 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
 
 ```
 [LoopTargetLocalize] → LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify
-  → [PostAlgebra] → [Reassociate] → LICM → CSEPass
+  → [PostAlgebra] → [ReadMaterialize] → [Reassociate] → LICM → CSEPass
   → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
 ```
 
-方括号中的 `LoopTargetLocalize` 仅在 `noAlias` 许可下接线。
+方括号中的 `LoopTargetLocalize` / `ReadMaterialize` 仅在 `noAlias` 许可下接线。
 
 | Pass | 功能 |
 |------|------|
@@ -340,6 +340,7 @@ FreeLB 特定逻辑位于 `plugins/freelb/`：
 | **ConstantFold** | 编译期计算常量表达式 |
 | **AlgebraicSimplify** | 精确恒等式始终运行；交换律排序与常量乘法合并受 `numeric_`/`allowFpReassoc` 门控；特殊值恒等式另有 `allowUnsafeFpIdentities` |
 | **PostAlgebra** | 插件 Pass（`PipelineStage::AfterAlgebra`），FreeLB 注入 **CounterProp**：直线计数器解析（`tensor[i]→tensor[0]`）、降级向量局部索引（`unew[1]→unew_1`）、常量条件折叠 |
+| **ReadMaterialize** | 仅 `noAlias`：在直线赋值段内把只读根的 `ArrayAccess` 读取提前物化到 `auto` 局部量，搬过对其它根的别名写入；保留出现顺序，拒绝自身根写入、非参数别名写入、调用/除法/控制流、守卫位置（三元臂/`&&`/`||` 右侧）与段内声明名依赖 |
 | **Reassociate** | 加法项按全局出现频率重排，使对称语句共享不变前缀（需 `assumeNumericAssociative` **且** `allowFpReassoc`） |
 | **LICM** | 保留循环中的不变量提升：候选须深纯、无副作用、可投机，且不读循环内写/声明名；只处理直接位于 Block 的循环 |
 | **CSEPass** | 跨语句公共子表达式提取（含别名/干扰写检查，见安全模型第 2–4 条） |

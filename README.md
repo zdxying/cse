@@ -43,7 +43,7 @@ double compute(double a, double b, double c, double d, double e) {
 
 ```
 [LoopTargetLocalize] → LoopUnroll → [Resolve] → ConstantFold → AlgebraicSimplify
-  → [PostAlgebra] → [Reassociate] → LICM → CSEPass
+  → [PostAlgebra] → [ReadMaterialize] → [Reassociate] → LICM → CSEPass
   → [ExprRecombine → AlgebraicSimplify] → ValueProp → DCE → Cleanup
 ```
 

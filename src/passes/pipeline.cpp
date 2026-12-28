@@ -11,6 +11,7 @@
 #include "licm.h"
 #include "loop_target_localize.h"
 #include "loop_unroll.h"
+#include "read_materialize.h"
 #include "reassociate.h"
 #include "value_prop.h"
 
@@ -46,6 +47,9 @@ PipelineBuilder::PipelineBuilder(const CSEConfig& config, bool enableRecombine) 
                                    config.allowFpReassoc,
                                    config.assumeFloatOperands));
   gap(PipelineStage::AfterAlgebra);
+  if (!crossAliasable) {
+    base(createReadMaterializePass(config, crossAliasable));
+  }
   gap(PipelineStage::BeforeReassociate);
   // Additive reassociation may change floating-point results, so it additionally
   // requires allowFpReassoc.
