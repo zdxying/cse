@@ -123,8 +123,8 @@ latset 字段。判定标准是“无语义依赖”而非“零字面出现”�
 `grep -riE "freelb|latset|lattice" src/` 只命中少量注释，它们均不参与任何判断。
 
 FreeLB 的行为只经通用扩展点进入：`CSEConfig::{resolveName, lowerVectors,
-vectorDim, isVectorType, isVectorProducingCall, vectorLocalName, constBindings,
-noAlias, assumeFloatOperands}` 与 `PipelineBuilder`（具名阶段
+vectorDim, isVectorType, isVectorProducingCall, vectorLocalName, valueTypeOf,
+constBindings, noAlias, assumeFloatOperands}` 与 `PipelineBuilder`（具名阶段
 `AfterUnroll` / `AfterAlgebra`）。用法与阶段表见 `docs/architecture.md`
 「优化管线」；FreeLB 的实现全部在 `plugins/freelb/`（`config.h`、
 `lattice_resolve`、`counter_prop`、`ur_emit`、`cuda_skip` 与两个入口）。

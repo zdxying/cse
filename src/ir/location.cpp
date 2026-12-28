@@ -73,6 +73,51 @@ AliasClass classifyDeclaredType(const std::string& type) {
   return sawValueType ? AliasClass::PrivateLocal : AliasClass::Unknown;
 }
 
+std::string declaredValueType(const std::string& type) {
+  if (type.find('<') != std::string::npos ||
+      type.find('*') != std::string::npos ||
+      type.find('[') != std::string::npos)
+    return {};
+  static const char* kSkip[] = {"const",  "volatile", "static", "inline",
+                                "constexpr", "register", "mutable", "typename",
+                                "struct", "class", "enum"};
+  std::string out;
+  auto appendWord = [&](const std::string& word) {
+    if (!out.empty() && out.back() != ':' && out.back() != ' ')
+      out.push_back(' ');
+    out += word;
+  };
+  for (size_t i = 0; i < type.size();) {
+    const unsigned char ch = static_cast<unsigned char>(type[i]);
+    if (std::isalpha(ch) || ch == '_') {
+      size_t j = i + 1;
+      while (j < type.size()) {
+        const unsigned char c = static_cast<unsigned char>(type[j]);
+        if (!std::isalnum(c) && c != '_') break;
+        ++j;
+      }
+      const std::string word = type.substr(i, j - i);
+      bool skip = false;
+      for (const char* s : kSkip)
+        if (word == s) { skip = true; break; }
+      if (!skip) appendWord(word);
+      i = j;
+      continue;
+    }
+    if (ch == '&' || std::isspace(ch)) {
+      ++i;
+      continue;
+    }
+    if (ch == ':' && i + 1 < type.size() && type[i + 1] == ':') {
+      out += "::";
+      i += 2;
+      continue;
+    }
+    return {};
+  }
+  return out;
+}
+
 bool isAliasableClass(AliasClass c) {
   switch (c) {
     case AliasClass::Reference:

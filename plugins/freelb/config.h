@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "../../src/config/cse_config.h"
+#include "../../src/ir/alias_class.h"
 #include "../../src/ir/ir_module.h"
 #include "cuda_skip.h"
 
@@ -120,6 +121,23 @@ inline CSEConfig createFreeLBConfig(const LatticeConfig& lat = {}) {
   };
   config.vectorLocalName = [](const std::string& base, long long idx) {
     return base + "_" + std::to_string(idx);
+  };
+  config.valueTypeOf = [](const std::string& type) -> std::string {
+    if (type.find("Vector") != std::string::npos) {
+      const size_t lt = type.find('<');
+      const size_t comma = lt == std::string::npos ? std::string::npos
+                                                    : type.find(',', lt);
+      if (lt != std::string::npos && comma != std::string::npos) {
+        std::string elem = type.substr(lt + 1, comma - lt - 1);
+        const size_t a = elem.find_first_not_of(" \t");
+        if (a != std::string::npos) {
+          const size_t b = elem.find_last_not_of(" \t");
+          return elem.substr(a, b - a + 1);
+        }
+      }
+      return "T";
+    }
+    return declaredValueType(type);
   };
 
   // ---- Cost model hooks --------------------------------------------------

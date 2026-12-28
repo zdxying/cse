@@ -643,6 +643,11 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
           comps.assign(static_cast<size_t>(lanes), initNode);
         }
         if (!comps.empty()) {
+          std::string laneType;
+          if (_config.valueTypeOf)
+            laneType = _config.valueTypeOf(stmt.varType);
+          if (laneType.empty()) laneType = declaredValueType(stmt.varType);
+          if (laneType.empty()) laneType = "T";
           auto block = std::make_unique<BlockIR>();
           std::vector<DAGNode*> compVars;
           for (size_t i = 0; i < comps.size(); ++i) {
@@ -653,7 +658,7 @@ std::unique_ptr<StmtIR> IRBuilder::buildStmt(const Stmt& stmt) {
                 _module->freshName(stmt.varName + "_" + std::to_string(i));
             DAGNode* var = _module->getVar(internal);
             auto d = std::make_unique<VarDeclIR>();
-            d->type = "T";
+            d->type = laneType;
             // A lowered vector component is a private scalar of the enclosing
             // object, never another name for caller storage.
             d->aliasClass = AliasClass::PrivateLocal;

@@ -167,12 +167,14 @@ std::string resolveWeight(const LatExpect& lat, int k) {
 // AfterUnroll, CounterProp at AfterAlgebra with (or without) the vector-local
 // naming hook. Returns the emitted body.
 std::string runLoweredVectorPipeline(const LatExpect& lat,
-                                     const std::string& src, bool withHook) {
+                                     const std::string& src, bool withHook,
+                                     bool dropValueTypeHook = false) {
   cse::freelb::LatticeConfig latCfg{"LatSet", lat.name, lat.d, lat.q,
                                     1.0 / 3.0};
   cse::CSEConfig cfg = cse::freelb::createFreeLBConfig(latCfg);
   // The generator enables vector lowering for every shape except the CELL one.
   cfg.lowerVectors = true;
+  if (dropValueTypeHook) cfg.valueTypeOf = nullptr;
   try {
     cse::Lexer lexer(src, cfg);
     std::vector<cse::Token> tokens = lexer.tokenize();
@@ -232,6 +234,27 @@ std::string emitLocalVectorDynamicIndex(const LatExpect& lat) {
       " return u[0];"
       "}";
   return runLoweredVectorPipeline(lat, src, /*withHook=*/true);
+}
+
+std::string emitTypedVectorLane(const LatExpect& lat) {
+  const std::string src =
+      "double t() {"
+      " Vector<double, 3> v{};"
+      " v[0] += 1.0;"
+      " return v[0];"
+      "}";
+  return runLoweredVectorPipeline(lat, src, /*withHook=*/true);
+}
+
+std::string emitFallbackVectorLane(const LatExpect& lat) {
+  const std::string src =
+      "double t() {"
+      " Vector<T, LatSet::d> u{};"
+      " u[0] += 1.0;"
+      " return u[0];"
+      "}";
+  return runLoweredVectorPipeline(lat, src, /*withHook=*/true,
+                                  /*dropValueTypeHook=*/true);
 }
 
 std::string emitVectorReferenceLocal(const LatExpect& lat) {
@@ -343,6 +366,14 @@ int main() {
            cfg.vectorLocalName && cfg.vectorLocalName("u_value", 2) == "u_value_2" &&
                cfg.vectorLocalName("v", 0) == "v_0",
            cfg.vectorLocalName ? cfg.vectorLocalName("u_value", 2) : "<unset>");
+    expect("valueTypeOf maps vector lanes and scalar refs",
+           cfg.valueTypeOf &&
+               cfg.valueTypeOf("Vector<T, LatSet::d>&") == "T" &&
+               cfg.valueTypeOf("const double&") == "double",
+           cfg.valueTypeOf
+               ? cfg.valueTypeOf("Vector<T, LatSet::d>&") + "/" +
+                     cfg.valueTypeOf("const double&")
+               : "<unset>");
   }
 
   // With the hook, a constant-index ArrayAccess on a lowered vector local is
@@ -405,6 +436,17 @@ int main() {
       problems = "lane selector missing";
     expect((std::string(lat.name) + " dynamic local-vector index selects lanes").c_str(),
            problems.empty(), problems + "\n" + out);
+  }
+
+  // The lane value type comes from valueTypeOf (hook) or declaredValueType
+  // (plain scalar fallback); the historical "T" is the last fallback.
+  for (const auto& lat : kSets) {
+    const std::string typed = emitTypedVectorLane(lat);
+    expect((std::string(lat.name) + " vector lane uses hooked value type").c_str(),
+           has(typed, "double v_0 = 0"), typed);
+    const std::string fallback = emitFallbackVectorLane(lat);
+    expect((std::string(lat.name) + " vector lane keeps T fallback").c_str(),
+           has(fallback, "T u_0 = 0"), fallback);
   }
 
   // A local reference to a vector is another name for caller storage: it must

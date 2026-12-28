@@ -193,6 +193,12 @@ class AliasInfo {
   // only, not from a local pointer the function creates or from a global.
   bool isAliasableRoot(const std::string& name) const;
 
+  // Is `name` an aliasable function parameter? These are the roots the
+  // `noAlias` licence separates from one another.
+  bool isParamRoot(const std::string& name) const {
+    return _paramRoots.count(name) != 0;
+  }
+
   // Record a name a pass just declared as private storage. A pass may create a
   // temporary after building its AliasInfo; without this the name is unknown to
   // the analysis and `isAliasableRoot` falls back to "external, may alias",
@@ -205,12 +211,6 @@ class AliasInfo {
   // `r -> x` (or a wildcard when the referent is not a plain name). Called for a
   // VarDecl wherever it appears, including a `for`-init.
   void recordRefDecl(const VarDeclIR* decl);
-
-  // Is `name` an aliasable parameter of the function? These are the only
-  // roots the `noAlias` licence separates from one another.
-  bool isParamRoot(const std::string& name) const {
-    return _paramRoots.count(name) != 0;
-  }
 
   // reference name -> the root it names (the root may itself be a reference).
   std::unordered_map<std::string, std::string> _referentOf;

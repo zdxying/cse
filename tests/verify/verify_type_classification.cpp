@@ -53,6 +53,14 @@ void expectClass(const char* type, cse::AliasClass want) {
               ok ? "OK" : "FAIL");
 }
 
+void expectValueType(const char* type, const char* want) {
+  const std::string got = cse::declaredValueType(type);
+  const bool ok = got == want;
+  if (!ok) ++failures;
+  std::printf("declaredValueType(%-22s) = %-14s %s\n", type,
+              got.empty() ? "<empty>" : got.c_str(), ok ? "OK" : "FAIL");
+}
+
 void expectAliasable(const char* what, cse::AliasClass c, bool want) {
   const bool ok = cse::isAliasableClass(c) == want;
   if (!ok) ++failures;
@@ -102,6 +110,14 @@ int main() {
   expectClass("Float", cse::AliasClass::Unknown);
   expectClass("Vector<double, 3>", cse::AliasClass::Unknown);
   expectClass("R<double>", cse::AliasClass::Unknown);
+
+  expectValueType("double&", "double");
+  expectValueType("const double&", "double");
+  expectValueType("unsigned int&", "unsigned int");
+  expectValueType("std::size_t&", "std::size_t");
+  expectValueType("double*", "");
+  expectValueType("double [8]", "");
+  expectValueType("Vector<double, 3>&", "");
 
   expectAliasable("PrivateLocal", cse::AliasClass::PrivateLocal, false);
   expectAliasable("Reference", cse::AliasClass::Reference, true);

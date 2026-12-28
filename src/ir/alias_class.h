@@ -43,6 +43,13 @@ enum class AliasClass {
 // `VarDeclIR::triviallyDeletable`, which is false for class types.
 AliasClass classifyDeclaredType(const std::string& type);
 
+// The value type named by a declaration spelling, with `const`/`volatile`/
+// storage specifiers and `&` removed. Returns empty for pointer, array and
+// template-id spellings; a bare identifier spelling is returned as written
+// (a typedef may still name a reference, so a caller that needs to write
+// through the result must check its alias class or use CSEConfig::valueTypeOf).
+std::string declaredValueType(const std::string& type);
+
 // May a write to one root of this class change a read of another aliasable
 // root? Private locals and the caller's no-alias promise say no; a reference,
 // pointer, array, global or unresolved type may name the same object as another

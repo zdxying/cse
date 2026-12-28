@@ -115,6 +115,13 @@ struct CSEConfig {
   std::function<std::string(const std::string&, long long)> vectorLocalName =
       nullptr;
 
+  // Value type of a declared root without reference/cv qualifiers, for passes
+  // that need a private local matching that root. A project whose vector type
+  // carries its element type in the spelling supplies it here (e.g. FreeLB
+  // `Vector<T, LatSet::d>` -> `T`). When null, callers fall back to
+  // `declaredValueType()` for plain scalar spellings.
+  std::function<std::string(const std::string&)> valueTypeOf = nullptr;
+
   // Values for non-type template parameters or other compile-time names of a
   // project type (e.g. a template size parameter). Folded only by vector lowering.
   std::unordered_map<std::string, double> constBindings;

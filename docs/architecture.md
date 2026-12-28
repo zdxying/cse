@@ -165,7 +165,7 @@ pass 类）。内部头仍随 `make install` 安装，但不属于稳定性承�
 | 数值授权 | `assumeNumericCommutative` / `assumeNumericAssociative` / `allowFpReassoc` / `allowUnsafeFpIdentities` / `assumeFloatOperands` | 交换/结合律、浮点重排、特殊值恒等式、无法证明 kind 时的浮点假设；见「代数规则的授权档」 |
 | 纯度/别名 | `isPureFunction` / `noAlias` | 注册项目纯函数；声明不同指针/引用参数互不别名 |
 | 类型事实 | `typeAliases` / `valueTypeNames` | `optimizeFile` 扫描到的文件级 `using`/`typedef`/结构体名；项目 profile 可预填（如 FreeLB 的 `T`/`CELL`） |
-| 项目钩子 | `resolveName` / `lowerVectors` / `vectorDim` / `isVectorType` / `isVectorProducingCall` / `vectorLocalName` / `constBindings` | 名字→常量、向量降级、非类型模板实参等通用扩展点 |
+| 项目钩子 | `resolveName` / `lowerVectors` / `vectorDim` / `isVectorType` / `isVectorProducingCall` / `vectorLocalName` / `valueTypeOf` / `constBindings` | 名字→常量、向量降级、值类型映射、非类型模板实参等通用扩展点 |
 | 成本钩子 | `vectorLanes` / `callResultLanes` / `callCost` / `binaryOpCost` | `CostResult` 口径的 lane 与调用成本 |
 
 ```cpp
